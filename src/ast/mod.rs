@@ -366,13 +366,6 @@ pub struct WhileStat {
 }
 impl StatNode for WhileStat {}
 
-/// List initialisation statement.
-#[derive(Debug, Clone)]
-pub struct ListInitStat {
-    pub pos: Option<Span>,
-}
-impl StatNode for ListInitStat {}
-
 /// Function definition statement.
 #[derive(Debug, Clone)]
 pub struct FunctionDefStat {
@@ -576,7 +569,6 @@ pub enum Stat {
     For(ForStat),
     ForEach(ForEachStat),
     While(WhileStat),
-    ListInit(ListInitStat),
     FunctionDef(FunctionDefStat),
     FuncTypeDef(FuncTypeDefStat),
     MethodDef(MethodDefStat),
@@ -616,7 +608,6 @@ impl Stat {
             Stat::For(s) => s.pos = pos,
             Stat::ForEach(s) => s.pos = pos,
             Stat::While(s) => s.pos = pos,
-            Stat::ListInit(s) => s.pos = pos,
             Stat::FunctionDef(s) => s.pos = pos,
             Stat::FuncTypeDef(s) => s.pos = pos,
             Stat::MethodDef(s) => s.pos = pos,
@@ -647,7 +638,7 @@ impl Stat {
 // Macro nodes
 // =============================================================================
 
-/// Meta id inside macro *patterns* (input side), e.g. `@v: str`.
+/// Meta id inside macro *patterns* (input side), e.g. `$v: str`.
 #[derive(Debug, Clone)]
 pub struct MacroMetaId {
     pub id: Exp,
