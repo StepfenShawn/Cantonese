@@ -7,9 +7,9 @@ use crate::ast::{
     BreakStat, CallStat, ClassDefStat, CmdStat, ConcatExp, ContinueStat, DelStat, ExitStat, Exp,
     ExtendStat, FalseExp, ForEachStat, ForStat, FuncCallExp, FuncCallStat, FuncTypeDefStat,
     FunctionDefStat, GlobalStat, IdExp, IfElseExp, IfStat, ImportStat, LambdaExp, ListAccessExp,
-    ListExp, ListInitStat, MapExp, MappingExp, MatchStat, MethodCallStat, MethodDefStat, NamesExp,
-    NullExp, NumeralExp, ObjectAccessExp, ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat,
-    Stat, StringExp, TrueExp, TryStat, TypeStat, UnopExp, WhileStat,
+    ListExp, MapExp, MappingExp, MatchStat, MethodCallStat, MethodDefStat, NamesExp, NullExp,
+    NumeralExp, ObjectAccessExp, ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat, Stat,
+    StringExp, TrueExp, TryStat, TypeStat, UnopExp, WhileStat,
 };
 use crate::compiler::{CodegenError, LineMap};
 use crate::lexer::Lexer;
@@ -66,7 +66,6 @@ impl Codegen {
             Stat::For(s) => s.pos.clone(),
             Stat::ForEach(s) => s.pos.clone(),
             Stat::While(s) => s.pos.clone(),
-            Stat::ListInit(s) => s.pos.clone(),
             Stat::FunctionDef(s) => s.pos.clone(),
             Stat::FuncTypeDef(s) => s.pos.clone(),
             Stat::MethodDef(s) => s.pos.clone(),
@@ -488,9 +487,6 @@ impl Codegen {
                 let exps_s = self.codegen_args(exp_list)?;
                 self.emit(&format!("for {} in {}:\n", ids_s, exps_s), stat);
                 self.codegen_block(blocks)?;
-            }
-            Stat::ListInit(ListInitStat { .. }) => {
-                // No-op; used only as a syntactic marker.
             }
             Stat::FuncTypeDef(FuncTypeDefStat { .. }) => {
                 // Type signatures are not emitted as Python code.
