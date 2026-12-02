@@ -15,5 +15,5 @@ pub enum CodegenError {
 
 pub type LineMap = HashMap<usize, Vec<usize>>;
 
-pub mod c;
 pub mod py;
+pub mod zig;

@@ -1,4 +1,4 @@
-//! Module loading for the C backend.
+//! Module loading for the Zig backend.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -59,7 +59,7 @@ impl ModuleLoader {
                     continue;
                 }
                 if matches!(trace[0].as_str(), "python" | "py") {
-                    // Python modules are not available to the C backend.
+                    // Python modules are not available to the Zig backend.
                     continue;
                 }
 
@@ -132,7 +132,7 @@ impl ModuleLoader {
     }
 }
 
-/// Top-level statements from imported modules.  `收工` is dropped so that a
+/// Top-level statements from imported modules.  `鏀跺伐` is dropped so that a
 /// library file which is also a valid standalone program can be imported
 /// without terminating the importing program.
 fn is_module_item(stat: &Stat) -> bool {
