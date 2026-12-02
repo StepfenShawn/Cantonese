@@ -72,6 +72,8 @@ fn build_zig(options: &Options, zig_code: &str) -> Result<PathBuf, String> {
         .arg(format!("-femit-bin={}", executable.display()))
         .arg("--cache-dir")
         .arg(dir.join("zig-cache"))
+        .arg("-O")
+        .arg("fast")
         .status()
         .map_err(|e| format!("failed to invoke `zig`: {}", e))?;
 

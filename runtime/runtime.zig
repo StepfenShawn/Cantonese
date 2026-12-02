@@ -655,6 +655,44 @@ pub fn panicMsg(message: []const u8) noreturn {
     std.process.exit(1);
 }
 
+pub const builtinkind = enum { builtin_func, builtin_class };
+
+pub const builtin = struct { name: []const u8, kind: builtinkind, func: NativeFn };
+
+pub const can_builtins = [_]builtin{};
+pub var can_enviroment: ?*Map = null;
+
 pub fn envInit() void {
-    // TODO
+    if (can_enviroment != null)
+        return;
+    const raw = alloc(Map);
+    const env_ptr: *Map = @ptrCast(@alignCast(raw));
+    can_enviroment = env_ptr;
+    @memset(std.mem.asBytes(env_ptr), 0);
+
+    const env = Value{ .map = env_ptr };
+    for (can_builtins) |b| {
+        const value = switch (b.kind) {
+            .builtin_func => functionValue(b.name, b.func),
+            .buildtin_class => classNew(b.name, null),
+        };
+        setIndex(env, string(b.name), value);
+    }
+}
+
+pub fn envGet(name: []const u8) Value {
+    if (can_enviroment == null) {
+        envInit();
+    }
+    const key = string(name);
+    const e = can_enviroment.?;
+
+    var i: usize = 0;
+    while (i < e.len) : (i += 1) {
+        if (equal(e.keys[i], key)) {
+            return e.values[i];
+        }
+    }
+    panicMsg("name is not defined in the environment");
+    return nilValue();
 }
