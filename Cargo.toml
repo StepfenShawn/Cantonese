@@ -13,6 +13,7 @@ python = ["pyo3/extension-module"]
 full = ["python"]
 
 [dependencies]
+include_dir = "0.7"
 thiserror = "2.0.19"
 unicode-width = "0.2"
 unicode-xid = "0.2.6"

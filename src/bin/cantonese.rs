@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cantonese_rs::compiler::zig::{RUNTIME_ZIG, to_zig};
+use cantonese_rs::compiler::zig::{RUNTIME_DIR, to_zig};
 
 struct Options {
     path: PathBuf,
@@ -44,14 +44,29 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
 
 fn materialise_runtime(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {}", dir.display(), e))?;
-    fs::write(dir.join("runtime.zig"), RUNTIME_ZIG)
-        .map_err(|e| format!("failed to write runtime.zig: {}", e))?;
+    write_dir(&RUNTIME_DIR, dir)
+}
+
+fn write_dir(entry: &include_dir::Dir<'_>, root: &Path) -> Result<(), String> {
+    for file in entry.files() {
+        let dest = root.join(file.path());
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {}", parent.display(), e))?;
+        }
+        fs::write(&dest, file.contents())
+            .map_err(|e| format!("failed to write {}: {}", dest.display(), e))?;
+    }
+    for sub in entry.dirs() {
+        write_dir(sub, root)?;
+    }
     Ok(())
 }
 
 fn build_zig(options: &Options, zig_code: &str) -> Result<PathBuf, String> {
-    let dir = env::temp_dir().join(format!("cantonese-zig-{}", std::process::id()));
-    materialise_runtime(&dir)?;
+    let dir_path = format!("./.cantonese_out/cantonese-zig-{}", std::process::id());
+    let dir = Path::new(&dir_path);
+    materialise_runtime(dir)?;
 
     let stem = options
         .path

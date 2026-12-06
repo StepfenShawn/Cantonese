@@ -1,7 +1,7 @@
 mod modules;
 mod utils;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
     AnnotationExp, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp, CallStat,
@@ -17,7 +17,8 @@ use crate::parser::{Parser as CanParser, StatParser};
 use super::{CodegenError, LineMap};
 use utils::zig_escape_string;
 
-pub const RUNTIME_ZIG: &str = include_str!("../../../runtime/runtime.zig");
+pub const RUNTIME_DIR: include_dir::Dir<'static> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/runtime");
 
 /// Zig code generator.
 pub struct ZigCodegen {
@@ -32,6 +33,9 @@ pub struct ZigCodegen {
     methods: HashMap<String, String>,
     function_depth: usize,
     temp_id: usize,
+    /// Names that resolve to Zig locals in the callable currently being generated.  
+    /// Anything else is looked up in the runtime environment.
+    locals: HashSet<String>,
 }
 
 impl Default for ZigCodegen {
@@ -54,6 +58,7 @@ impl ZigCodegen {
             methods: HashMap::new(),
             function_depth: 0,
             temp_id: 0,
+            locals: HashSet::new(),
         }
     }
 
@@ -178,6 +183,8 @@ impl ZigCodegen {
             .collect();
         let mut vars = Vec::new();
         collect_assigned(&body, &mut vars);
+        let saved_locals = std::mem::take(&mut self.locals);
+        self.locals.extend(vars.iter().cloned());
         for var in vars {
             let id = self.ident(&var);
             self.emit_line(&format!("var {}: rt.Value = rt.nilValue();", id), None);
@@ -186,6 +193,7 @@ impl ZigCodegen {
         for stat in &body {
             self.codegen_stat(stat)?;
         }
+        self.locals = saved_locals;
 
         self.tab = saved_tab;
         self.push_raw("}\n");
@@ -205,13 +213,13 @@ impl ZigCodegen {
         }
     }
 
-    fn function_args(&mut self, args: &[Exp]) -> Result<Vec<String>, CodegenError> {
-        let mut ids = Vec::new();
+    fn function_args(&mut self, args: &[Exp]) -> Result<Vec<(String, String)>, CodegenError> {
+        let mut params = Vec::new();
         for arg in args {
             let name = match arg {
-                Exp::Id(IdExp { name, .. }) => name,
+                Exp::Id(IdExp { name, .. }) => name.clone(),
                 Exp::Annotation(annotation) => match annotation.exp.as_ref() {
-                    Exp::Id(IdExp { name, .. }) => name,
+                    Exp::Id(IdExp { name, .. }) => name.clone(),
                     _ => {
                         return Err(CodegenError::Unsupported(
                             "function parameter must be an identifier".to_string(),
@@ -224,9 +232,10 @@ impl ZigCodegen {
                     ));
                 }
             };
-            ids.push(self.ident(name));
+            let id = self.ident(&name);
+            params.push((name, id));
         }
-        Ok(ids)
+        Ok(params)
     }
 
     fn codegen_function(&mut self, function: &FunctionDefStat) -> Result<(), CodegenError> {
@@ -240,37 +249,42 @@ impl ZigCodegen {
         args: &[Exp],
         blocks: &[Stat],
     ) -> Result<(), CodegenError> {
-        let arg_ids = self.function_args(args)?;
+        let params = self.function_args(args)?;
+        let arg_ids: Vec<String> = params.iter().map(|(_, id)| id.clone()).collect();
 
         let mut vars = Vec::new();
         collect_assigned(blocks, &mut vars);
         let assigned_ids: Vec<String> = vars.iter().map(|var| self.ident(var)).collect();
 
-        self.push_raw(&format!(
-            "fn {}(argc: i32, argv: []const rt.Value) rt.Value {{\n",
-            zig_name
-        ));
+        let saved_locals = std::mem::take(&mut self.locals);
+        self.locals
+            .extend(params.iter().map(|(name, _)| name.clone()));
+        self.locals.extend(vars.iter().cloned());
+
+        self.push_raw(&format!("fn {}(args: rt.Args) rt.Value {{\n", zig_name));
         let saved_tab = self.tab.clone();
         self.tab = "    ".to_string();
 
-        if arg_ids.is_empty() {
-            self.emit_line("_ = argc;", None);
-            self.emit_line("_ = argv;", None);
+        if params.is_empty() {
+            self.emit_line("_ = args;", None);
         }
-        for (index, arg) in arg_ids.iter().enumerate() {
-            let keyword = if assigned_ids.contains(arg) {
+        for (index, (name, id)) in params.iter().enumerate() {
+            let keyword = if assigned_ids.contains(id) {
                 "var"
             } else {
                 "const"
             };
             self.emit_line(
                 &format!(
-                    "{} {}: rt.Value = if (argc > {}) argv[{}] else rt.nilValue();",
-                    keyword, arg, index, index
+                    "{} {}: rt.Value = rt.arg(args, {}, {});",
+                    keyword,
+                    id,
+                    zig_escape_string(name),
+                    index
                 ),
                 None,
             );
-            self.emit_line(&format!("rt.keep({});", arg), None);
+            self.emit_line(&format!("rt.keep({});", id), None);
         }
         for var in vars {
             let id = self.ident(&var);
@@ -292,6 +306,7 @@ impl ZigCodegen {
         self.emit_line("}", None);
         self.emit_line("return rt.nilValue();", None);
         self.tab = saved_tab;
+        self.locals = saved_locals;
         self.push_raw("}\n");
         Ok(())
     }
@@ -523,6 +538,10 @@ impl ZigCodegen {
                     ),
                     stat,
                 );
+                self.emit_line(
+                    &format!("rt.envSet({}, {});", zig_escape_string(&name), class_var),
+                    stat_span(stat),
+                );
 
                 for block in class_blocks {
                     match block {
@@ -585,6 +604,12 @@ impl ZigCodegen {
             Exp::Id(IdExp { name, .. }) => {
                 let id = self.ident(name);
                 self.emit_stat(&format!("{} = {};", id, value), stat);
+                if self.function_depth == 0 {
+                    self.emit_line(
+                        &format!("rt.envSet({}, {});", zig_escape_string(name), id),
+                        stat_span(stat),
+                    );
+                }
             }
             Exp::ListAccess(ListAccessExp {
                 prefix_exp,
@@ -649,22 +674,51 @@ impl ZigCodegen {
         ))
     }
 
+    /// Build a `rt.Args` literal, separating positional arguments from
+    /// keyword arguments written as `name=value`.
+    fn call_args(&mut self, args: &[Exp]) -> Result<String, CodegenError> {
+        let mut positional = Vec::new();
+        let mut named_keys = Vec::new();
+        let mut named_values = Vec::new();
+        for arg in args {
+            match arg {
+                Exp::Assign(AssignExp { exp1, exp2, .. }) => {
+                    let key = match exp1.as_ref() {
+                        Exp::Id(IdExp { name, .. }) => name,
+                        _ => {
+                            return Err(CodegenError::Unsupported(
+                                "keyword argument name must be an identifier".to_string(),
+                            ));
+                        }
+                    };
+                    named_keys.push(zig_escape_string(key));
+                    named_values.push(self.expr(exp2)?);
+                }
+                _ => positional.push(self.expr(arg)?),
+            }
+        }
+        Ok(format!(
+            ".{{ .positional = &[_]rt.Value{{{}}}, .named_keys = &[_][]const u8{{{}}}, .named_values = &[_]rt.Value{{{}}} }}",
+            positional.join(", "),
+            named_keys.join(", "),
+            named_values.join(", ")
+        ))
+    }
+
     fn call_expr(&mut self, callee: &Exp, args: &[Exp]) -> Result<String, CodegenError> {
         match callee {
             Exp::Id(IdExp { name, .. }) => {
-                let zig_callee = self.functions.get(name).cloned().ok_or_else(|| {
-                    CodegenError::Unsupported(format!(
-                        "call to unknown function `{}` is not supported by the Zig backend",
-                        name
+                if let Some(zig_callee) = self.functions.get(name).cloned() {
+                    let call_args = self.call_args(args)?;
+                    Ok(format!("{}({})", zig_callee, call_args))
+                } else {
+                    let call_args = self.call_args(args)?;
+                    Ok(format!(
+                        "rt.callValue(rt.envGet({}), {})",
+                        zig_escape_string(name),
+                        call_args
                     ))
-                })?;
-                let values = self.exprs(args)?;
-                Ok(format!(
-                    "{}({}, &[_]rt.Value{{{}}})",
-                    zig_callee,
-                    values.len(),
-                    values.join(", ")
-                ))
+                }
             }
             Exp::ObjectAccess(ObjectAccessExp {
                 prefix_exp,
@@ -681,12 +735,12 @@ impl ZigCodegen {
                 };
 
                 let object = self.expr(prefix_exp)?;
-                let values = self.exprs(args)?;
+                let call_args = self.call_args(args)?;
                 Ok(format!(
-                    "rt.callMethod({}, {}, &[_]rt.Value{{{}}})",
+                    "rt.callMethod({}, {}, {})",
                     object,
                     zig_escape_string(&method),
-                    values.join(", ")
+                    call_args
                 ))
             }
             _ => Err(CodegenError::Unsupported(
@@ -746,7 +800,13 @@ impl ZigCodegen {
                 "啱" => Ok("rt.boolean(true)".to_string()),
                 "唔啱" => Ok("rt.boolean(false)".to_string()),
                 "桔" => Ok("rt.nilValue()".to_string()),
-                _ => Ok(self.ident(name)),
+                _ => {
+                    if self.locals.contains(name) || self.classes.contains_key(name) {
+                        Ok(self.ident(name))
+                    } else {
+                        Ok(format!("rt.envGet({})", zig_escape_string(name)))
+                    }
+                }
             },
             Exp::True(TrueExp { .. }) => Ok("rt.boolean(true)".to_string()),
             Exp::False(FalseExp { .. }) => Ok("rt.boolean(false)".to_string()),
@@ -1056,9 +1116,7 @@ fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
             }
             Stat::Call(CallStat { exp, .. }) => collect_expr_assigned(exp, out),
             Stat::FuncCall(FuncCallStat { args, .. }) => {
-                for exp in args {
-                    collect_expr_assigned(exp, out);
-                }
+                collect_call_args(args, out);
             }
             Stat::Return(ReturnStat { exps, .. }) => {
                 for exp in exps {
@@ -1124,9 +1182,7 @@ fn collect_expr_assigned(exp: &Exp, out: &mut Vec<String>) {
             prefix_exp, args, ..
         }) => {
             collect_expr_assigned(prefix_exp, out);
-            for exp in args {
-                collect_expr_assigned(exp, out);
-            }
+            collect_call_args(args, out);
         }
         Exp::IfElse(IfElseExp {
             if_cond_exp,
@@ -1139,6 +1195,17 @@ fn collect_expr_assigned(exp: &Exp, out: &mut Vec<String>) {
             collect_expr_assigned(else_exp, out);
         }
         _ => {}
+    }
+}
+
+/// Walk call arguments.  A `name=value` argument is a keyword argument, not an
+/// assignment expression, so only its value expression is visited.
+fn collect_call_args(args: &[Exp], out: &mut Vec<String>) {
+    for arg in args {
+        match arg {
+            Exp::Assign(assign) => collect_expr_assigned(&assign.exp2, out),
+            _ => collect_expr_assigned(arg, out),
+        }
     }
 }
 

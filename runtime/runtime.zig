@@ -1,4 +1,4 @@
-﻿//! Cantonese runtime written in Zig.
+//! Cantonese runtime written in Zig.
 //!
 //! The generated program imports this file and uses `Value` for every
 //! Cantonese value.  Memory is intentionally never reclaimed: a Cantonese
@@ -7,18 +7,21 @@
 
 const std = @import("std");
 
+pub const list = @import("std/list.zig");
+pub const map = @import("std/map.zig");
+
 pub const allocator = std.heap.page_allocator;
 
-fn alloc(comptime T: type) *T {
+pub fn alloc(comptime T: type) *T {
     return allocator.create(T) catch oom();
 }
 
-fn allocSlice(comptime T: type, n: usize) []T {
+pub fn allocSlice(comptime T: type, n: usize) []T {
     const len = if (n == 0) 1 else n;
     return allocator.alloc(T, len) catch oom();
 }
 
-fn reallocSlice(comptime T: type, old: []T, n: usize) []T {
+pub fn reallocSlice(comptime T: type, old: []T, n: usize) []T {
     const len = if (n == 0) 1 else n;
     return allocator.realloc(old, len) catch oom();
 }
@@ -34,31 +37,47 @@ pub const Tag = enum {
     integer,
     float,
     string,
-    list,
-    map,
     function,
     class,
     instance,
+    environment,
 };
 
 pub const String = struct {
     data: []const u8,
 };
 
-pub const List = struct {
-    len: usize,
-    capacity: usize,
-    items: []Value,
-};
-
-pub const Map = struct {
+/// Internal attribute table used by instances.  This is not a Cantonese
+/// value: user-visible maps live in `std/map.zig` as a builtin class.
+pub const Fields = struct {
     len: usize,
     capacity: usize,
     keys: []Value,
     values: []Value,
 };
 
-pub const NativeFn = *const fn (i32, []const Value) Value;
+/// Call arguments for Cantonese functions and methods.  Positional arguments
+/// are bound in order; named arguments (written `name=value` at the call site)
+/// are matched against parameter names by the generated function prologue.
+pub const Args = struct {
+    positional: []const Value = &.{},
+    named_keys: []const []const u8 = &.{},
+    named_values: []const Value = &.{},
+};
+
+/// Resolve a parameter: a named argument wins, otherwise fall back to the
+/// positional argument at `position`, and finally to `nil`.
+pub fn arg(args: Args, name: []const u8, position: usize) Value {
+    var i: usize = 0;
+    while (i < args.named_keys.len and i < args.named_values.len) : (i += 1) {
+        if (std.mem.eql(u8, args.named_keys[i], name)) return args.named_values[i];
+    }
+    if (position < args.positional.len) return args.positional[position];
+    return nilValue();
+}
+
+pub const NativeFn = *const fn (Args) Value;
+pub const Constructor = *const fn (*Instance, []const Value) void;
 
 pub const Function = struct {
     name: []const u8,
@@ -80,11 +99,13 @@ pub const Class = struct {
     method_count: usize,
     method_capacity: usize,
     methods: []Method,
+    constructor: ?Constructor,
 };
 
 pub const Instance = struct {
     cls: *Class,
-    fields: *Map,
+    fields: *Fields,
+    native: ?*anyopaque,
 };
 
 pub const Value = union(Tag) {
@@ -93,11 +114,10 @@ pub const Value = union(Tag) {
     integer: i64,
     float: f64,
     string: *String,
-    list: *List,
-    map: *Map,
     function: *Function,
     class: *Class,
     instance: *Instance,
+    environment: void,
 };
 
 /// Marks a generated variable as used without changing its value.  This keeps
@@ -129,23 +149,11 @@ pub fn string(value: []const u8) Value {
 }
 
 pub fn listFrom(items: []const Value) Value {
-    const list = alloc(List);
-    list.len = items.len;
-    list.capacity = if (items.len < 4) 4 else items.len;
-    list.items = allocSlice(Value, list.capacity);
-    @memcpy(list.items[0..items.len], items);
-    return .{ .list = list };
+    return list.fromValues(items);
 }
 
 pub fn mapFrom(keys: []const Value, values: []const Value) Value {
-    const map = alloc(Map);
-    map.len = keys.len;
-    map.capacity = if (keys.len < 4) 4 else keys.len;
-    map.keys = allocSlice(Value, map.capacity);
-    map.values = allocSlice(Value, map.capacity);
-    @memcpy(map.keys[0..keys.len], keys);
-    @memcpy(map.values[0..keys.len], values);
-    return .{ .map = map };
+    return map.fromValues(keys, values);
 }
 
 pub fn functionValue(name: []const u8, native: NativeFn) Value {
@@ -170,8 +178,13 @@ pub fn classNew(name: []const u8, parent: Value) Value {
         .method_count = 0,
         .method_capacity = 4,
         .methods = allocSlice(Method, 4),
+        .constructor = null,
     };
     return .{ .class = klass };
+}
+
+pub fn classSetConstructor(cls: Value, constructor: Constructor) void {
+    requireClass(cls).constructor = constructor;
 }
 
 fn requireClass(value: Value) *Class {
@@ -203,66 +216,64 @@ pub fn classAddMethod(cls: Value, name: []const u8, native: NativeFn) void {
     klass.method_count += 1;
 }
 
-fn listAppend(list: *List, value: Value) void {
-    if (list.len == list.capacity) {
-        list.capacity = if (list.capacity == 0) 4 else list.capacity * 2;
-        list.items = reallocSlice(Value, list.items, list.capacity);
-    }
-    list.items[list.len] = value;
-    list.len += 1;
-}
-
-fn newMap() *Map {
-    const map = alloc(Map);
-    map.* = .{
+fn newFields() *Fields {
+    const fields = alloc(Fields);
+    fields.* = .{
         .len = 0,
         .capacity = 4,
         .keys = allocSlice(Value, 4),
         .values = allocSlice(Value, 4),
     };
-    return map;
+    return fields;
 }
 
-fn mapSet(map: *Map, key: Value, value: Value) void {
+fn fieldsSet(fields: *Fields, key: Value, value: Value) void {
     var i: usize = 0;
-    while (i < map.len) : (i += 1) {
-        if (equal(map.keys[i], key)) {
-            map.values[i] = value;
+    while (i < fields.len) : (i += 1) {
+        if (equal(fields.keys[i], key)) {
+            fields.values[i] = value;
             return;
         }
     }
-    if (map.len == map.capacity) {
-        map.capacity *= 2;
-        map.keys = reallocSlice(Value, map.keys, map.capacity);
-        map.values = reallocSlice(Value, map.values, map.capacity);
+    if (fields.len == fields.capacity) {
+        fields.capacity *= 2;
+        fields.keys = reallocSlice(Value, fields.keys, fields.capacity);
+        fields.values = reallocSlice(Value, fields.values, fields.capacity);
     }
-    map.keys[map.len] = key;
-    map.values[map.len] = value;
-    map.len += 1;
+    fields.keys[fields.len] = key;
+    fields.values[fields.len] = value;
+    fields.len += 1;
 }
 
-fn mapGet(map: *Map, key: Value) ?Value {
+fn fieldsGet(fields: *Fields, key: Value) ?Value {
     var i: usize = 0;
-    while (i < map.len) : (i += 1) {
-        if (equal(map.keys[i], key)) return map.values[i];
+    while (i < fields.len) : (i += 1) {
+        if (equal(fields.keys[i], key)) return fields.values[i];
     }
     return null;
 }
 
-fn applyDefaults(klass: *Class, fields: *Map) void {
+fn applyDefaults(klass: *Class, fields: *Fields) void {
     if (klass.parent) |parent| applyDefaults(parent, fields);
     var i: usize = 0;
     while (i < klass.attr_count) : (i += 1) {
-        mapSet(fields, string(klass.attr_names[i]), klass.attr_defaults[i]);
+        fieldsSet(fields, string(klass.attr_names[i]), klass.attr_defaults[i]);
     }
+}
+
+/// Allocate an instance without running its constructor.  Builtin classes use
+/// this to attach native storage before their constructor runs.
+pub fn allocInstance(klass: *Class) *Instance {
+    const instance = alloc(Instance);
+    const fields = newFields();
+    instance.* = .{ .cls = klass, .fields = fields, .native = null };
+    applyDefaults(klass, fields);
+    return instance;
 }
 
 pub fn classInstantiate(cls: Value, keys: []const []const u8, values: []const Value) Value {
     const klass = requireClass(cls);
-    const instance = alloc(Instance);
-    instance.cls = klass;
-    instance.fields = newMap();
-    applyDefaults(klass, instance.fields);
+    const instance = allocInstance(klass);
 
     const result: Value = .{ .instance = instance };
     var i: usize = 0;
@@ -283,16 +294,71 @@ fn findMethod(klass: *Class, name: []const u8) ?*Method {
     return null;
 }
 
-pub fn callMethod(object: Value, name: []const u8, args: []const Value) Value {
+fn invokeMethod(method: *Method, object: Value, args: Args) Value {
+    const positional = allocSlice(Value, args.positional.len + 1);
+    positional[0] = object;
+    @memcpy(positional[1 .. args.positional.len + 1], args.positional);
+    return method.native(.{
+        .positional = positional,
+        .named_keys = args.named_keys,
+        .named_values = args.named_values,
+    });
+}
+
+pub fn callMethod(object: Value, name: []const u8, args: Args) Value {
+    if (object == .environment) {
+        return callValue(envGet(name), args);
+    }
     const instance = switch (object) {
         .instance => |i| i,
         else => panicMsg("value has no methods"),
     };
     const method = findMethod(instance.cls, name) orelse panicMsg("method not found");
-    const argv = allocSlice(Value, args.len + 1);
-    argv[0] = object;
-    @memcpy(argv[1 .. args.len + 1], args);
-    return method.native(@intCast(argv.len), argv);
+    return invokeMethod(method, object, args);
+}
+
+pub fn tryCallMethod(object: Value, name: []const u8, args: Args) ?Value {
+    if (object == .environment) {
+        const callee = envFind(name) orelse return null;
+        return callValue(callee, args);
+    }
+    const instance = switch (object) {
+        .instance => |i| i,
+        else => return null,
+    };
+    const method = findMethod(instance.cls, name) orelse return null;
+    return invokeMethod(method, object, args);
+}
+
+fn callClass(klass: *Class, args: Args) Value {
+    if (klass.constructor) |constructor| {
+        const instance = allocInstance(klass);
+        constructor(instance, args.positional);
+        return .{ .instance = instance };
+    }
+
+    // User-defined classes record their parameters as attributes, so bind
+    // positional arguments to the declared attribute order and named
+    // arguments by attribute name.
+    const instance = allocInstance(klass);
+    const result: Value = .{ .instance = instance };
+    var i: usize = 0;
+    while (i < args.positional.len and i < klass.attr_count) : (i += 1) {
+        setAttr(result, klass.attr_names[i], args.positional[i]);
+    }
+    i = 0;
+    while (i < args.named_keys.len and i < args.named_values.len) : (i += 1) {
+        setAttr(result, args.named_keys[i], args.named_values[i]);
+    }
+    return result;
+}
+
+pub fn callValue(callee: Value, args: Args) Value {
+    return switch (callee) {
+        .function => |function| function.native(args),
+        .class => |klass| callClass(klass, args),
+        else => panicMsg("value is not callable"),
+    };
 }
 
 pub fn typeName(value: Value) []const u8 {
@@ -302,11 +368,14 @@ pub fn typeName(value: Value) []const u8 {
         .integer => "int",
         .float => "float",
         .string => "str",
-        .list => "list",
-        .map => "dict",
         .function => "function",
         .class => "class",
-        .instance => "instance",
+        .environment => "environment",
+        .instance => |instance| blk: {
+            if (list_class == instance.cls) break :blk "list";
+            if (map_class == instance.cls) break :blk "dict";
+            break :blk "instance";
+        },
     };
 }
 
@@ -317,8 +386,12 @@ pub fn truthy(value: Value) bool {
         .integer => |i| i != 0,
         .float => |f| f != 0.0,
         .string => |s| s.data.len != 0,
-        .list => |l| l.len != 0,
-        .map => |m| m.len != 0,
+        .instance => blk: {
+            if (tryCallMethod(value, "__len__", .{})) |length| {
+                break :blk truthy(length);
+            }
+            break :blk true;
+        },
         else => true,
     };
 }
@@ -350,21 +423,10 @@ pub fn equal(a: Value, b: Value) bool {
         .integer => a.integer == b.integer,
         .float => a.float == b.float,
         .string => std.mem.eql(u8, a.string.data, b.string.data),
-        .list => blk: {
-            if (a.list.len != b.list.len) break :blk false;
-            var i: usize = 0;
-            while (i < a.list.len) : (i += 1) {
-                if (!equal(a.list.items[i], b.list.items[i])) break :blk false;
-            }
-            break :blk true;
-        },
-        .map => blk: {
-            if (a.map.len != b.map.len) break :blk false;
-            var i: usize = 0;
-            while (i < a.map.len) : (i += 1) {
-                if (!equal(a.map.values[i], b.map.values[i])) break :blk false;
-            }
-            break :blk true;
+        .instance => blk: {
+            if (tryCallMethod(a, "__eq__", .{ .positional = &.{b} })) |result| break :blk truthy(result);
+            if (tryCallMethod(b, "__eq__", .{ .positional = &.{a} })) |result| break :blk truthy(result);
+            break :blk a.instance == b.instance;
         },
         else => pointerOf(a) == pointerOf(b),
     };
@@ -398,11 +460,8 @@ pub fn compare(a: Value, b: Value) i32 {
 pub fn add(a: Value, b: Value) Value {
     if (a == .integer and b == .integer) return integer(a.integer +% b.integer);
     if (a == .string and b == .string) return concat(a, b);
-    if (a == .list and b == .list) {
-        const result = listFrom(a.list.items[0..a.list.len]);
-        var i: usize = 0;
-        while (i < b.list.len) : (i += 1) listAppend(result.list, b.list.items[i]);
-        return result;
+    if (a == .instance) {
+        if (tryCallMethod(a, "__add__", .{ .positional = &.{b} })) |result| return result;
     }
     if (isNumber(a) and isNumber(b)) return floating(asDouble(a) + asDouble(b));
     panicMsg("unsupported operand types for +");
@@ -485,7 +544,9 @@ pub fn concat(a: Value, b: Value) Value {
         @memcpy(buffer[left.len..], right);
         return string(buffer);
     }
-    if (a == .list and b == .list) return add(a, b);
+    if (a == .instance) {
+        if (tryCallMethod(a, "__add__", .{ .positional = &.{b} })) |result| return result;
+    }
     panicMsg("unsupported operand types for <->");
 }
 
@@ -536,7 +597,7 @@ pub fn ge(a: Value, b: Value) Value {
     return boolean(compare(a, b) >= 0);
 }
 
-fn indexToInt(key: Value, length: usize) usize {
+pub fn indexToInt(key: Value, length: usize) usize {
     if (key != .integer) panicMsg("sequence index must be an integer");
     var position = key.integer;
     if (position < 0) position += @intCast(length);
@@ -546,49 +607,53 @@ fn indexToInt(key: Value, length: usize) usize {
 
 pub fn index(container: Value, key: Value) Value {
     switch (container) {
-        .list => |list| return list.items[indexToInt(key, list.len)],
         .string => |str| {
             const i = indexToInt(key, str.data.len);
             return string(str.data[i .. i + 1]);
         },
-        .map => |map| return mapGet(map, key) orelse panicMsg("key not found"),
+        .instance => {
+            if (tryCallMethod(container, "__getitem__", .{ .positional = &.{key} })) |result| return result;
+            panicMsg("value is not subscriptable");
+        },
         else => panicMsg("value is not subscriptable"),
     }
 }
 
 pub fn setIndex(container: Value, key: Value, value: Value) void {
     switch (container) {
-        .list => |list| {
-            list.items[indexToInt(key, list.len)] = value;
+        .instance => {
+            if (tryCallMethod(container, "__setitem__", .{ .positional = &.{ key, value } })) |_| return;
+            panicMsg("value does not support item assignment");
         },
-        .map => |map| mapSet(map, key, value),
         else => panicMsg("value does not support item assignment"),
     }
 }
 
 pub fn attr(object: Value, name: []const u8) Value {
     return switch (object) {
-        .instance => |instance| mapGet(instance.fields, string(name)) orelse panicMsg("attribute not found"),
+        .environment => envGet(name),
+        .instance => |instance| fieldsGet(instance.fields, string(name)) orelse panicMsg("attribute not found"),
         else => panicMsg("value has no attributes"),
     };
 }
 
 pub fn setAttr(object: Value, name: []const u8, value: Value) void {
     switch (object) {
-        .instance => |instance| mapSet(instance.fields, string(name), value),
+        .instance => |instance| fieldsSet(instance.fields, string(name), value),
         else => panicMsg("value does not support attribute assignment"),
     }
 }
 
-pub fn expectList(value: Value) *List {
-    return switch (value) {
-        .list => |l| l,
-        else => panicMsg("value is not iterable"),
-    };
+pub fn expectList(value: Value) *list.ListData {
+    return list.asData(value);
 }
 
 fn printValue(w: *std.Io.Writer, value: Value) void {
     printValueFallible(w, value) catch {};
+}
+
+pub fn writeValue(w: *std.Io.Writer, value: Value) void {
+    printValue(w, value);
 }
 
 fn printValueFallible(w: *std.Io.Writer, value: Value) !void {
@@ -598,29 +663,19 @@ fn printValueFallible(w: *std.Io.Writer, value: Value) !void {
         .integer => |i| try w.print("{d}", .{i}),
         .float => |f| try w.print("{d}", .{f}),
         .string => |s| try w.writeAll(s.data),
-        .list => |list| {
-            try w.writeByte('[');
-            var i: usize = 0;
-            while (i < list.len) : (i += 1) {
-                if (i > 0) try w.writeAll(", ");
-                try printValueFallible(w, list.items[i]);
-            }
-            try w.writeByte(']');
-        },
-        .map => |map| {
-            try w.writeByte('{');
-            var i: usize = 0;
-            while (i < map.len) : (i += 1) {
-                if (i > 0) try w.writeAll(", ");
-                try printValueFallible(w, map.keys[i]);
-                try w.writeAll(": ");
-                try printValueFallible(w, map.values[i]);
-            }
-            try w.writeByte('}');
-        },
         .function => |f| try w.print("<function {s}>", .{f.name}),
         .class => |c| try w.print("<class {s}>", .{c.name}),
-        .instance => |i| try w.print("<instance {s}>", .{i.cls.name}),
+        .environment => try w.writeAll("<environment>"),
+        .instance => |instance| {
+            if (tryCallMethod(value, "__repr__", .{})) |repr| {
+                switch (repr) {
+                    .string => |s| try w.writeAll(s.data),
+                    else => try w.print("<instance {s}>", .{instance.cls.name}),
+                }
+            } else {
+                try w.print("<instance {s}>", .{instance.cls.name});
+            }
+        },
     }
 }
 
@@ -655,32 +710,51 @@ pub fn panicMsg(message: []const u8) noreturn {
     std.process.exit(1);
 }
 
-pub const builtinkind = enum { builtin_func, builtin_class };
+pub var list_class: ?*Class = null;
+pub var map_class: ?*Class = null;
 
-pub const builtin = struct { name: []const u8, kind: builtinkind, func: NativeFn };
+fn builtinSqrt(args: Args) Value {
+    if (args.positional.len < 1) panicMsg("sqrt expects 1 argument");
+    const value = args.positional[0];
+    if (!isNumber(value)) panicMsg("sqrt expects a number");
+    const x = asDouble(value);
+    if (x < 0.0) panicMsg("math domain error");
+    return floating(std.math.sqrt(x));
+}
 
-pub const can_builtins = [_]builtin{};
-pub var can_enviroment: ?*Map = null;
+fn installSqrt() Value {
+    return functionValue("sqrt", builtinSqrt);
+}
+
+fn installEnvironment() Value {
+    return .{ .environment = {} };
+}
+
+pub const builtin = struct {
+    name: []const u8,
+    install: *const fn () Value,
+};
+
+pub const can_builtins = [_]builtin{
+    .{ .name = "sqrt", .install = installSqrt },
+    .{ .name = "list", .install = list.install },
+    .{ .name = "map", .install = map.install },
+    .{ .name = "阿", .install = installEnvironment },
+};
+pub var can_enviroment: ?*Fields = null;
 
 pub fn envInit() void {
     if (can_enviroment != null)
         return;
-    const raw = alloc(Map);
-    const env_ptr: *Map = @ptrCast(@alignCast(raw));
-    can_enviroment = env_ptr;
-    @memset(std.mem.asBytes(env_ptr), 0);
+    const env = newFields();
+    can_enviroment = env;
 
-    const env = Value{ .map = env_ptr };
     for (can_builtins) |b| {
-        const value = switch (b.kind) {
-            .builtin_func => functionValue(b.name, b.func),
-            .buildtin_class => classNew(b.name, null),
-        };
-        setIndex(env, string(b.name), value);
+        fieldsSet(env, string(b.name), b.install());
     }
 }
 
-pub fn envGet(name: []const u8) Value {
+pub fn envFind(name: []const u8) ?Value {
     if (can_enviroment == null) {
         envInit();
     }
@@ -693,6 +767,16 @@ pub fn envGet(name: []const u8) Value {
             return e.values[i];
         }
     }
-    panicMsg("name is not defined in the environment");
-    return nilValue();
+    return null;
+}
+
+pub fn envGet(name: []const u8) Value {
+    return envFind(name) orelse panicMsg("name is not defined in the environment");
+}
+
+pub fn envSet(name: []const u8, value: Value) void {
+    if (can_enviroment == null) {
+        envInit();
+    }
+    fieldsSet(can_enviroment.?, string(name), value);
 }
