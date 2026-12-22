@@ -74,7 +74,7 @@ class_block ::= '佢識得' exp idlist '=>' '{' {exp} '}'       # method
               | '佢嘅' attrs_def                             # attributes (short)
               | exp
 
-attrs_def ::= id ':' id { ',' id ':' id }
+attrs_def ::= id ':' type_id { ',' id ':' type_id }
 
 # ---------------------------------------------------------------------------
 # Macro definition
@@ -161,7 +161,7 @@ prefix_suffix ::= '[' exp ']'                               # list access
                 | '下' '->' args                            # call (arrow form)
                 | args                                      # call
                 | '=' exp                                   # assignment expression
-                | ':' exp                                   # type annotation
+                | ':' type_id                               # type annotation
                 | '!' tokentrees                            # macro invocation
 
 var ::= id
@@ -177,7 +177,10 @@ names_list ::= names { ',' names }
 
 explist ::= exp { ',' exp }
 varlist ::= var { ',' var }
-idlist  ::= id { ',' id } | '|' id { ',' id } '|'
+idlist  ::= id_item { ',' id_item } | '|' id_item { ',' id_item } '|'
+id_item ::= id [ ':' type_id ]
+
+type_id ::= id [ '[' type_id ']' ]                          # e.g. Int, List[Int], List[List[Int]]
 
 parlist ::= idlist [ '<*>' | '*>' ]
           | '<*>'

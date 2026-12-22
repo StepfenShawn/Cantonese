@@ -288,6 +288,7 @@ pub struct FunctionDefStat {
     pub name_exp: Box<Exp>,
     pub args: Vec<Exp>,
     pub blocks: Vec<Exp>,
+    pub return_type: Option<Box<Exp>>,
     pub pos: Option<Span>,
 }
 impl ExpNode for FunctionDefStat {}

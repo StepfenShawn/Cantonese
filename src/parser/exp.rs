@@ -534,10 +534,7 @@ impl ExpParser {
                 }
                 Some(TokenType::Colon) => {
                     parser.skip();
-                    let tyid = Exp::Id(IdExp {
-                        name: parser.eat_kind(TokenType::Identifier)?.value,
-                        pos: None,
-                    });
+                    let tyid = Self::parse_type_id(parser)?;
                     exp = Exp::Annotation(AnnotationExp {
                         exp: Box::new(exp),
                         tyid: Box::new(tyid),
@@ -609,6 +606,28 @@ impl ExpParser {
     }
 
     ///
+    /// type_id ::= id ['[' type_id ']']
+    ///
+    /// Supports simple types (`Int`) and nested generic types
+    /// (`List[Int]`, `List[List[Int]]`).
+    ///
+    pub fn parse_type_id(parser: &mut Parser) -> Result<Exp, ParseError> {
+        let name = parser.eat_kind(TokenType::Identifier)?.value;
+        let mut tyid = Exp::Id(IdExp { name, pos: None });
+        if parser.match_kind(TokenType::SepLBrack) {
+            parser.skip();
+            let arg = Self::parse_type_id(parser)?;
+            parser.eat_kind(TokenType::SepRBrack)?;
+            tyid = Exp::ListAccess(ListAccessExp {
+                prefix_exp: Box::new(tyid),
+                key_exp: Box::new(arg),
+                pos: None,
+            });
+        }
+        Ok(tyid)
+    }
+
+    ///
     /// idlist ::= A [',', A]
     ///        | '|' A [',', A] '|'
     /// A ::= id | id : ty
@@ -622,10 +641,7 @@ impl ExpParser {
             });
             if parser.match_kind(TokenType::Colon) {
                 parser.skip();
-                let tyid = Exp::Id(IdExp {
-                    name: parser.eat_kind(TokenType::Identifier)?.value,
-                    pos: None,
-                });
+                let tyid = Self::parse_type_id(parser)?;
                 ids.push(Exp::Annotation(
                     (AnnotationExp {
                         exp: Box::new(id_exp),
@@ -744,16 +760,13 @@ impl ExpParser {
             Some(TokenType::Identifier) => {
                 let name_tk = parser.next_token().unwrap();
                 parser.eat_value(":")?;
-                let ty_tk = parser.eat_kind(TokenType::Identifier)?;
+                let tyid = Self::parse_type_id(parser)?;
                 let mut attrs = vec![Exp::Annotation(AnnotationExp {
                     exp: Box::new(Exp::Id(IdExp {
                         name: name_tk.value.clone(),
                         pos: None,
                     })),
-                    tyid: Box::new(Exp::Id(IdExp {
-                        name: ty_tk.value.clone(),
-                        pos: None,
-                    })),
+                    tyid: Box::new(tyid),
                     pos: None,
                 })];
                 while parser.match_kind(TokenType::SepComma) {
@@ -763,16 +776,13 @@ impl ExpParser {
                     }
                     let name_tk = parser.next_token().unwrap();
                     parser.eat_value(":")?;
-                    let ty_tk = parser.eat_kind(TokenType::Identifier)?;
+                    let tyid = Self::parse_type_id(parser)?;
                     attrs.push(Exp::Annotation(AnnotationExp {
                         exp: Box::new(Exp::Id(IdExp {
                             name: name_tk.value.clone(),
                             pos: None,
                         })),
-                        tyid: Box::new(Exp::Id(IdExp {
-                            name: ty_tk.value.clone(),
-                            pos: None,
-                        })),
+                        tyid: Box::new(tyid),
                         pos: None,
                     }));
                 }

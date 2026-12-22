@@ -486,7 +486,14 @@ impl StatParser {
     fn parse_func_def_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let name_tk = parser.eat_kind(TokenType::Identifier)?;
         let args = ExpParser::parse_idlist(parser)?.unwrap_or_default();
-        parser.eat_any_value(&[KW_FUNC_BEGIN, KW_DO])?;
+        parser.eat_value(KW_FUNC_BEGIN)?;
+
+        let return_type = if parser.match_value(KW_DOT) {
+            parser.skip();
+            Some(Box::new(ExpParser::parse_type_id(parser)?))
+        } else {
+            None
+        };
         let blocks = parser.many(
             |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_value(KW_FUNC_END),
@@ -499,6 +506,7 @@ impl StatParser {
             })),
             args,
             blocks,
+            return_type,
             pos: None,
         }))
     }

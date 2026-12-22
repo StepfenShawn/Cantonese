@@ -313,11 +313,20 @@ impl Codegen {
                 name_exp,
                 args,
                 blocks,
+                return_type,
                 ..
             }) => {
                 let name_s = self.codegen_expr(name_exp)?;
                 let args_s = self.codegen_args(args)?;
-                self.emit(&format!("def {}({}):\n", name_s, args_s), stat);
+                if let Some(ty) = return_type {
+                    let return_ty_s = self.codegen_expr(ty)?;
+                    self.emit(
+                        &format!("def {}({}) -> {}:\n", name_s, args_s, return_ty_s),
+                        stat,
+                    );
+                } else {
+                    self.emit(&format!("def {}({}):\n", name_s, args_s), stat);
+                }
                 self.codegen_block(blocks)?;
             }
             Exp::Import(ImportStat { names, .. }) => {
