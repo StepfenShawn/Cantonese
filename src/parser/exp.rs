@@ -1,13 +1,9 @@
 //! Expression parser
-//!
-//! Uses Rust `match` on the current token to dispatch parsing, mirroring the
-//! precedence-climbing / Pratt-style structure of the original implementation.
 
-use crate::ast::Exp::Annotation;
 use crate::ast::{
     AnnotationExp, AssignExp, BinopExp, ConcatExp, Exp, FalseExp, FuncCallExp, IdExp, IfElseExp,
-    LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp, MetaIdExp, NullExp, NumeralExp,
-    ObjectAccessExp, ParensExp, StringExp, TrueExp, UnopExp, VarArgExp,
+    LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp, NullExp, NumeralExp, ObjectAccessExp,
+    ParensExp, StringExp, TrueExp, TypeExp, UnopExp, VarArgExp,
 };
 use crate::lexer::keywords::*;
 use crate::lexer::token::{Pos, Token, TokenType};
@@ -606,25 +602,32 @@ impl ExpParser {
     }
 
     ///
-    /// type_id ::= id ['[' type_id ']']
+    /// type_id ::= id ['[' type_id {',' type_id} ']']
     ///
-    /// Supports simple types (`Int`) and nested generic types
-    /// (`List[Int]`, `List[List[Int]]`).
+    /// Supports simple types (`Int`), nested generic types
+    /// (`List[Int]`, `List[List[Int]]`) and multi-parameter types
+    /// (`Map[Int, Int]`).
     ///
     pub fn parse_type_id(parser: &mut Parser) -> Result<Exp, ParseError> {
         let name = parser.eat_kind(TokenType::Identifier)?.value;
-        let mut tyid = Exp::Id(IdExp { name, pos: None });
+        let mut type_args = Vec::new();
         if parser.match_kind(TokenType::SepLBrack) {
             parser.skip();
-            let arg = Self::parse_type_id(parser)?;
+            loop {
+                type_args.push(Self::parse_type_id(parser)?);
+                if parser.match_kind(TokenType::SepComma) {
+                    parser.skip();
+                } else {
+                    break;
+                }
+            }
             parser.eat_kind(TokenType::SepRBrack)?;
-            tyid = Exp::ListAccess(ListAccessExp {
-                prefix_exp: Box::new(tyid),
-                key_exp: Box::new(arg),
-                pos: None,
-            });
         }
-        Ok(tyid)
+        Ok(Exp::TypeExp(TypeExp {
+            name,
+            type_args,
+            pos: None,
+        }))
     }
 
     ///
@@ -635,20 +638,15 @@ impl ExpParser {
     pub fn parse_idlist(parser: &mut Parser) -> Result<Option<Vec<Exp>>, ParseError> {
         let parse_item = |parser: &mut Parser, ids: &mut Vec<Exp>| -> Result<(), ParseError> {
             let name = parser.eat_kind(TokenType::Identifier)?.value;
-            let id_exp = Exp::Id(IdExp {
-                name: name,
-                pos: None,
-            });
+            let id_exp = Exp::Id(IdExp { name, pos: None });
             if parser.match_kind(TokenType::Colon) {
                 parser.skip();
                 let tyid = Self::parse_type_id(parser)?;
-                ids.push(Exp::Annotation(
-                    (AnnotationExp {
-                        exp: Box::new(id_exp),
-                        tyid: Box::new(tyid),
-                        pos: None,
-                    }),
-                ));
+                ids.push(Exp::Annotation(AnnotationExp {
+                    exp: Box::new(id_exp),
+                    tyid: Box::new(tyid),
+                    pos: None,
+                }));
             } else {
                 ids.push(id_exp);
             }

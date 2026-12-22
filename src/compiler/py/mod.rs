@@ -8,8 +8,8 @@ use crate::ast::{
     FalseExp, ForEachStat, ForStat, FuncCallExp, FuncTypeDefStat, FunctionDefStat, GlobalStat,
     IdExp, IfElseExp, IfStat, ImportStat, LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp,
     MatchStat, MethodCallStat, MethodDefStat, NamesExp, NullExp, NumeralExp, ObjectAccessExp,
-    ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat, StringExp, TrueExp, TryStat, TypeStat,
-    UnopExp, WhileStat,
+    ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat, StringExp, TrueExp, TryStat, TypeExp,
+    TypeStat, UnopExp, WhileStat,
 };
 use crate::compiler::{CodegenError, LineMap};
 use crate::lexer::Lexer;
@@ -86,6 +86,16 @@ impl Codegen {
                 let exp_s = self.codegen_expr(exp)?;
                 let tyid_s = self.codegen_expr(tyid)?;
                 Ok(format!("{}:{}", exp_s, tyid_s))
+            }
+            Exp::TypeExp(TypeExp {
+                name, type_args, ..
+            }) => {
+                if type_args.is_empty() {
+                    Ok(name.clone())
+                } else {
+                    let args_s = self.codegen_args(type_args)?;
+                    Ok(format!("{}[{}]", name, args_s))
+                }
             }
             Exp::Binop(BinopExp { op, exp1, exp2, .. }) => {
                 let left = self.codegen_expr(exp1)?;

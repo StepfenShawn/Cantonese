@@ -180,7 +180,7 @@ varlist ::= var { ',' var }
 idlist  ::= id_item { ',' id_item } | '|' id_item { ',' id_item } '|'
 id_item ::= id [ ':' type_id ]
 
-type_id ::= id [ '[' type_id ']' ]                          # e.g. Int, List[Int], List[List[Int]]
+type_id ::= id [ '[' type_id { ',' type_id } ']' ]          # e.g. Int, List[Int], Map[Int, Int]
 
 parlist ::= idlist [ '<*>' | '*>' ]
           | '<*>'

@@ -112,6 +112,15 @@ pub struct AnnotationExp {
 }
 impl ExpNode for AnnotationExp {}
 
+/// Type expression, e.g. `Int`, `List[Int]`, or `Map[Int, Int]`.
+#[derive(Debug, Clone)]
+pub struct TypeExp {
+    pub name: String,
+    pub type_args: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for TypeExp {}
+
 /// Mapping expression, e.g. `a ==> b`.
 #[derive(Debug, Clone)]
 pub struct MappingExp {
@@ -488,6 +497,7 @@ pub enum Exp {
     Assign(AssignExp),
     Annotation(AnnotationExp),
     Mapping(MappingExp),
+    TypeExp(TypeExp),
     Id(IdExp),
     Parens(ParensExp),
     ObjectAccess(ObjectAccessExp),
@@ -553,6 +563,7 @@ impl Exp {
             Exp::Assign(e) => e.pos = pos,
             Exp::Annotation(e) => e.pos = pos,
             Exp::Mapping(e) => e.pos = pos,
+            Exp::TypeExp(e) => e.pos = pos,
             Exp::Id(e) => e.pos = pos,
             Exp::Parens(e) => e.pos = pos,
             Exp::ObjectAccess(e) => e.pos = pos,
@@ -615,6 +626,7 @@ impl Exp {
             Exp::Assign(e) => e.pos.as_ref(),
             Exp::Annotation(e) => e.pos.as_ref(),
             Exp::Mapping(e) => e.pos.as_ref(),
+            Exp::TypeExp(e) => e.pos.as_ref(),
             Exp::Id(e) => e.pos.as_ref(),
             Exp::Parens(e) => e.pos.as_ref(),
             Exp::ObjectAccess(e) => e.pos.as_ref(),
