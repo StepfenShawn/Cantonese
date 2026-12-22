@@ -247,14 +247,18 @@ impl StatParser {
     }
 
     fn parse_assign_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
+        let type_params = ExpParser::parse_type_params(parser)?;
         match parser.peek_value() {
             Some(v) if v == KW_DO => {
+                if !type_params.is_empty() {
+                    return Err(Self::type_params_unsupported(parser));
+                }
                 parser.skip();
                 Self::parse_assign_block(parser)
             }
             Some(v) if v == KW_FUNCTION => {
                 parser.skip();
-                Self::parse_func_def_stat(parser)
+                Self::parse_func_def_stat(parser, type_params)
             }
             _ => {
                 let var_list = Self::parse_var_list(parser)?;
@@ -262,13 +266,23 @@ impl StatParser {
                 match parser.peek_value() {
                     Some(v) if v == KW_CLASS_DEF => {
                         parser.skip();
-                        Self::parse_class_def(parser, var_list.into_iter().next().unwrap())
+                        Self::parse_class_def(
+                            parser,
+                            var_list.into_iter().next().unwrap(),
+                            type_params,
+                        )
                     }
                     Some(v) if v == KW_MACRO_DEF => {
+                        if !type_params.is_empty() {
+                            return Err(Self::type_params_unsupported(parser));
+                        }
                         parser.skip();
                         Self::parse_macro_def(parser, var_list.into_iter().next().unwrap())
                     }
                     _ => {
+                        if !type_params.is_empty() {
+                            return Err(Self::type_params_unsupported(parser));
+                        }
                         let exp_list = ExpParser::parse_exp_list(parser)?;
                         Ok(Exp::AssignStat(AssignStat {
                             var_list,
@@ -279,6 +293,19 @@ impl StatParser {
                 }
             }
         }
+    }
+
+    fn type_params_unsupported(parser: &Parser) -> ParseError {
+        ParseError::syntax(
+            parser.peek_token().unwrap_or(&Token {
+                pos: Pos::simple(0, 0),
+                typ: TokenType::EOF,
+                value: "EOF".into(),
+            }),
+            parser.file_path,
+            "类型参数只能用于函数或类定义",
+            "例如 `介紹返 [T] @foo ...` 或 `介紹返 [T] foo 係 乜X { ... }`",
+        )
     }
 
     fn parse_if_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
@@ -483,7 +510,7 @@ impl StatParser {
         }))
     }
 
-    fn parse_func_def_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
+    fn parse_func_def_stat(parser: &mut Parser, type_params: Vec<Exp>) -> Result<Exp, ParseError> {
         let name_tk = parser.eat_kind(TokenType::Identifier)?;
         let args = ExpParser::parse_idlist(parser)?.unwrap_or_default();
         parser.eat_value(KW_FUNC_BEGIN)?;
@@ -504,6 +531,7 @@ impl StatParser {
                 name: name_tk.value,
                 pos: None,
             })),
+            type_params,
             args,
             blocks,
             return_type,
@@ -681,7 +709,11 @@ impl StatParser {
         }))
     }
 
-    fn parse_class_def(parser: &mut Parser, class_name: Exp) -> Result<Exp, ParseError> {
+    fn parse_class_def(
+        parser: &mut Parser,
+        class_name: Exp,
+        type_params: Vec<Exp>,
+    ) -> Result<Exp, ParseError> {
         parser.eat_kind(TokenType::SepLCurly)?;
         let class_extend = if parser.match_value(KW_EXTEND) {
             parser.skip();
@@ -696,6 +728,7 @@ impl StatParser {
         parser.eat_kind(TokenType::SepRCurly)?;
         Ok(Exp::ClassDef(ClassDefStat {
             class_name: Box::new(class_name),
+            type_params,
             class_extend,
             class_blocks,
             pos: None,

@@ -10,7 +10,7 @@ exp ::= keyword_exp
 
 keyword_exp ::= '畀我睇下' args '點樣先'                     # print
               | '收工' | '辛苦曬啦' | '同我躝'              # exit
-              | '介紹返' assign_form
+              | '介紹返' [ '[' type_params ']' ] assign_form
               | '如果' exp '嘅話' '=>' '{' {exp} '}'        # if
                     { '定係' exp '嘅話' '=>' '{' {exp} '}' }
                     [ '唔係' '嘅話' '=>' '{' {exp} '}' ]
@@ -181,6 +181,9 @@ idlist  ::= id_item { ',' id_item } | '|' id_item { ',' id_item } '|'
 id_item ::= id [ ':' type_id ]
 
 type_id ::= id [ '[' type_id { ',' type_id } ']' ]          # e.g. Int, List[Int], Map[Int, Int]
+
+type_params ::= type_param { ',' type_param }
+type_param ::= id [ ':' type_id ]                            # e.g. T, R: usize
 
 parlist ::= idlist [ '<*>' | '*>' ]
           | '<*>'

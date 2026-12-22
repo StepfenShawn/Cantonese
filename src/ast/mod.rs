@@ -295,6 +295,7 @@ impl ExpNode for WhileStat {}
 #[derive(Debug, Clone)]
 pub struct FunctionDefStat {
     pub name_exp: Box<Exp>,
+    pub type_params: Vec<Exp>,
     pub args: Vec<Exp>,
     pub blocks: Vec<Exp>,
     pub return_type: Option<Box<Exp>>,
@@ -334,6 +335,7 @@ impl ExpNode for AttrDefStat {}
 #[derive(Debug, Clone)]
 pub struct ClassDefStat {
     pub class_name: Box<Exp>,
+    pub type_params: Vec<Exp>,
     pub class_extend: Vec<Exp>,
     pub class_blocks: Vec<Exp>,
     pub pos: Option<Span>,

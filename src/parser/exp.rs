@@ -631,6 +631,52 @@ impl ExpParser {
     }
 
     ///
+    /// type_params ::= '[' [ type_param { ',' type_param } ] ']'
+    ///
+    /// A type parameter is either a type name (`T`) or a const generic
+    /// parameter with a type annotation (`R: usize`).
+    ///
+    pub fn parse_type_params(parser: &mut Parser) -> Result<Vec<Exp>, ParseError> {
+        let mut params = Vec::new();
+        if !parser.match_kind(TokenType::SepLBrack) {
+            return Ok(params);
+        }
+        parser.skip();
+        if parser.match_kind(TokenType::SepRBrack) {
+            parser.skip();
+            return Ok(params);
+        }
+        loop {
+            let name_tk = parser.eat_kind(TokenType::Identifier)?;
+            let id_exp = Exp::Id(IdExp {
+                name: name_tk.value,
+                pos: None,
+            });
+            if parser.match_kind(TokenType::Colon) {
+                parser.skip();
+                let tyid = Self::parse_type_id(parser)?;
+                params.push(Exp::Annotation(AnnotationExp {
+                    exp: Box::new(id_exp),
+                    tyid: Box::new(tyid),
+                    pos: None,
+                }));
+            } else {
+                params.push(id_exp);
+            }
+            if parser.match_kind(TokenType::SepComma) {
+                parser.skip();
+                if parser.match_kind(TokenType::SepRBrack) {
+                    break;
+                }
+                continue;
+            }
+            break;
+        }
+        parser.eat_kind(TokenType::SepRBrack)?;
+        Ok(params)
+    }
+
+    ///
     /// idlist ::= A [',', A]
     ///        | '|' A [',', A] '|'
     /// A ::= id | id : ty
