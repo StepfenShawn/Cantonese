@@ -3,6 +3,7 @@
 //! Uses Rust `match` on the current token to dispatch parsing, mirroring the
 //! precedence-climbing / Pratt-style structure of the original implementation.
 
+use crate::ast::Exp::Annotation;
 use crate::ast::{
     AnnotationExp, AssignExp, BinopExp, ConcatExp, Exp, FalseExp, FuncCallExp, IdExp, IfElseExp,
     LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp, MetaIdExp, NullExp, NumeralExp,
@@ -533,9 +534,13 @@ impl ExpParser {
                 }
                 Some(TokenType::Colon) => {
                     parser.skip();
+                    let tyid = Exp::Id(IdExp {
+                        name: parser.eat_kind(TokenType::Identifier)?.value,
+                        pos: None,
+                    });
                     exp = Exp::Annotation(AnnotationExp {
                         exp: Box::new(exp),
-                        tyid: Box::new(Self::parse_exp(parser)?),
+                        tyid: Box::new(tyid),
                         pos: None,
                     });
                     break;
@@ -604,16 +609,40 @@ impl ExpParser {
     }
 
     ///
-    /// idlist ::= id [',', id]
-    ///        | '|' id [',', id] '|'
+    /// idlist ::= A [',', A]
+    ///        | '|' A [',', A] '|'
+    /// A ::= id | id : ty
     ///
     pub fn parse_idlist(parser: &mut Parser) -> Result<Option<Vec<Exp>>, ParseError> {
+        let parse_item = |parser: &mut Parser, ids: &mut Vec<Exp>| -> Result<(), ParseError> {
+            let name = parser.eat_kind(TokenType::Identifier)?.value;
+            let id_exp = Exp::Id(IdExp {
+                name: name,
+                pos: None,
+            });
+            if parser.match_kind(TokenType::Colon) {
+                parser.skip();
+                let tyid = Exp::Id(IdExp {
+                    name: parser.eat_kind(TokenType::Identifier)?.value,
+                    pos: None,
+                });
+                ids.push(Exp::Annotation(
+                    (AnnotationExp {
+                        exp: Box::new(id_exp),
+                        tyid: Box::new(tyid),
+                        pos: None,
+                    }),
+                ));
+            } else {
+                ids.push(id_exp);
+            }
+            Ok(())
+        };
+
+        let mut ids = Vec::new();
         match parser.peek_type() {
             Some(TokenType::Identifier) => {
-                let mut ids = vec![Exp::Id(IdExp {
-                    name: parser.next_token().unwrap().value.clone(),
-                    pos: None,
-                })];
+                parse_item(parser, &mut ids)?;
                 while parser.match_kind(TokenType::SepComma) {
                     parser.skip();
                     if parser.peek_type() != Some(TokenType::Identifier) {
@@ -622,19 +651,13 @@ impl ExpParser {
                             parser.cur_pos(),
                         ));
                     }
-                    ids.push(Exp::Id(IdExp {
-                        name: parser.next_token().unwrap().value.clone(),
-                        pos: None,
-                    }));
+                    parse_item(parser, &mut ids)?;
                 }
                 Ok(Some(ids))
             }
             Some(TokenType::Brack) if parser.match_value("|") => {
                 parser.skip();
-                let mut ids = vec![Exp::Id(IdExp {
-                    name: parser.eat_kind(TokenType::Identifier)?.value.clone(),
-                    pos: None,
-                })];
+                parse_item(parser, &mut ids)?;
                 while parser.match_kind(TokenType::SepComma) {
                     parser.skip();
                     if parser.peek_type() != Some(TokenType::Identifier) {
@@ -643,10 +666,7 @@ impl ExpParser {
                             parser.cur_pos(),
                         ));
                     }
-                    ids.push(Exp::Id(IdExp {
-                        name: parser.next_token().unwrap().value.clone(),
-                        pos: None,
-                    }));
+                    parse_item(parser, &mut ids)?;
                 }
                 parser.eat_value("|")?;
                 Ok(Some(ids))
