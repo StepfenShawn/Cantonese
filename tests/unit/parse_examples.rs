@@ -1,6 +1,3 @@
-//! Integration tests that verify the Rust parser produces a valid syntax tree
-//! for every `.cantonese` example exercised by `test.rb`.
-//!
 //! These tests only check that lexing + parsing succeeds; they do not assert on
 //! the runtime output of the programs.
 
@@ -9,7 +6,7 @@ use std::path::Path;
 use cantonese_rs::lexer::Lexer;
 use cantonese_rs::parser::{Parser as CanParser, StatParser};
 
-fn parse_cantonese_file(path: &Path) -> Result<Vec<cantonese_rs::ast::Stat>, String> {
+fn parse_cantonese_file(path: &Path) -> Result<Vec<cantonese_rs::ast::Exp>, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let path_str = path.to_string_lossy().to_string();
@@ -35,7 +32,7 @@ fn assert_parses(path: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// BasicTest (from test.rb)
+// BasicTest
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -61,11 +58,6 @@ fn parse_assert() {
 #[test]
 fn parse_class() {
     assert_parses("examples/basic/class.cantonese");
-}
-
-#[test]
-fn parse_call_python() {
-    assert_parses("examples/basic/call_python.cantonese");
 }
 
 #[test]

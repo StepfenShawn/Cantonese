@@ -1,14 +1,15 @@
-//! Statement parser
+//! Statement-style expression parser.
 //!
-//! Uses Rust `match` on the current token to dispatch to the corresponding
-//! statement parser, mirroring the keyword-driven structure of the original.
+//! There is no separate statement AST: every construct is parsed into an
+//! [`Exp`]. This module only contains the keyword-led and suffix-led forms
+//! that look like traditional statements, plus the small `parse`/`parse_stats`
+//! entry points kept for existing callers.
 
 use crate::ast::{
-    AssertStat, AssignBlockStat, AssignStat, AttrDefStat, BreakStat, CallStat, ClassDefStat,
-    CmdStat, ContinueStat, DelStat, ExitStat, Exp, ExtendStat, ForEachStat, ForStat, FuncCallExp,
-    FuncCallStat, FunctionDefStat, GlobalStat, IdExp, IfStat, ImportStat, MacroDefStat, MatchStat,
-    MethodCallStat, MethodDefStat, PassStat, PrintStat, RaiseStat, ReturnStat, Stat, TryStat,
-    TypeStat, UnopExp, WhileStat,
+    AssertStat, AssignBlockStat, AssignStat, AttrDefStat, BreakStat, ClassDefStat, CmdStat,
+    ContinueStat, DelStat, ExitStat, Exp, ForEachStat, ForStat, FuncCallExp, FunctionDefStat,
+    GlobalStat, IdExp, IfStat, ImportStat, MacroDefStat, MatchStat, MethodCallStat, MethodDefStat,
+    PassStat, PrintStat, RaiseStat, ReturnStat, TryStat, TypeStat, UnopExp, WhileStat,
 };
 use crate::lexer::keywords::*;
 use crate::lexer::token::{Pos, Token, TokenType};
@@ -17,7 +18,7 @@ use crate::parser::exp::ExpParser;
 use crate::parser::macro_body::MacroBodyParser;
 use crate::parser::macro_pat::MacroPatParser;
 use crate::parser::names::NamesParser;
-use crate::parser::{ParseError, Parser, with_pos_stat};
+use crate::parser::{ParseError, Parser};
 
 pub struct StatParser;
 
@@ -54,116 +55,21 @@ impl StatParser {
         }
     }
 
-    /// Entry point for parsing a single statement.
-    pub fn parse(parser: &mut Parser) -> Result<Option<Stat>, ParseError> {
-        with_pos_stat(parser, |p| match (p.peek_type(), p.peek_value()) {
-            (Some(TokenType::Keyword), Some(v)) => match v {
-                KW_PRINT => {
-                    p.skip();
-                    Self::parse_print_stat(p)
-                }
-                KW_EXIT | KW_EXIT_1 | KW_EXIT_2 => {
-                    p.skip();
-                    Self::parse_exit_stat(p)
-                }
-                KW_ASSIGN => {
-                    p.skip();
-                    Self::parse_assign_stat(p)
-                }
-                KW_IF => {
-                    p.skip();
-                    Self::parse_if_stat(p)
-                }
-                KW_IMPORT => {
-                    p.skip();
-                    Self::parse_import_stat(p)
-                }
-                KW_GLOBAL_SET => {
-                    p.skip();
-                    Self::parse_global_stat(p)
-                }
-                KW_BREAK => {
-                    p.skip();
-                    Self::parse_break_stat(p)
-                }
-                KW_CONTINUE => {
-                    p.skip();
-                    Self::parse_continue_stat(p)
-                }
-                KW_WHILE_DO => {
-                    p.skip();
-                    Self::parse_while_stat(p)
-                }
-                KW_PASS => {
-                    p.skip();
-                    Self::parse_pass_stat(p)
-                }
-                KW_RETURN => {
-                    p.skip();
-                    Self::parse_return_stat(p)
-                }
-                KW_DEL | KW_DEL2 => {
-                    p.skip();
-                    Self::parse_del_stat(p)
-                }
-                KW_TYPE => {
-                    p.skip();
-                    Self::parse_type_stat(p)
-                }
-                KW_ASSERT => {
-                    p.skip();
-                    Self::parse_assert_stat(p)
-                }
-                KW_TRY => {
-                    p.skip();
-                    Self::parse_try_stat(p)
-                }
-                KW_RAISE => {
-                    p.skip();
-                    Self::parse_raise_stat(p)
-                }
-                KW_CMD => {
-                    p.skip();
-                    Self::parse_cmd_stat(p)
-                }
-                KW_STACKINIT => {
-                    p.skip();
-                    Self::parse_stack_init_stat(p)
-                }
-                KW_PUSH => {
-                    p.skip();
-                    Self::parse_stack_push_stat(p)
-                }
-                KW_POP => {
-                    p.skip();
-                    Self::parse_stack_pop_stat(p)
-                }
-                KW_MATCH => {
-                    p.skip();
-                    Self::parse_match_stat(p)
-                }
-                KW_CALL_NATIVE => {
-                    p.skip();
-                    Self::parse_call_native_stat(p)
-                }
-                "&&" => {
-                    p.skip();
-                    Self::parse_for_each_stat(p)
-                }
-                KW_PLS => {
-                    p.skip();
-                    Self::parse_pls_stat(p)
-                }
-                _ => Self::with_prefix_stats(p),
-            },
-            (Some(TokenType::EOF), _) => Ok(Stat::Exit(ExitStat { pos: None })),
-            _ => Self::with_prefix_stats(p),
-        })
-        .map(Some)
+    /// Entry point for parsing a single expression (statement position).
+    pub fn parse(parser: &mut Parser) -> Result<Option<Exp>, ParseError> {
+        if parser.is_eof() {
+            return Ok(Some(Exp::Exit(ExitStat { pos: None })));
+        }
+        let start = parser.cur_pos();
+        let mut exp = ExpParser::parse_exp(parser)?;
+        exp = Self::finish_exp_suffix(parser, exp)?;
+        let end = parser.last_pos();
+        exp.set_pos(Some(start.span_to(end)));
+        Ok(Some(exp))
     }
 
-    /// Parse statements until EOF, returning a vector.
-    pub fn parse_stats(parser: &mut Parser) -> Result<Vec<Stat>, ParseError> {
+    /// Parse expressions until EOF, returning a vector.
+    pub fn parse_stats(parser: &mut Parser) -> Result<Vec<Exp>, ParseError> {
         let mut stats = Vec::new();
         loop {
             if parser.is_eof() {
@@ -177,15 +83,117 @@ impl StatParser {
         Ok(stats)
     }
 
-    fn with_prefix_stats(parser: &mut Parser) -> Result<Stat, ParseError> {
-        let prefix_exp = ExpParser::parse_exp(parser)?;
-
-        // A statement-level macro may expand into a statement; unwrap it here
-        // instead of wrapping it as a bare expression call.
-        if let Exp::StatExpansion(stat) = prefix_exp {
-            return Ok(*stat);
+    /// Dispatch keyword-led constructs that used to be statements.
+    ///
+    /// Returns `Ok(None)` without consuming any token when the current token
+    /// does not start such a construct.
+    pub fn try_parse_keyword_exp(parser: &mut Parser) -> Result<Option<Exp>, ParseError> {
+        if parser.peek_type() != Some(TokenType::Keyword) {
+            return Ok(None);
         }
+        let value = match parser.peek_value() {
+            Some(v) => v.to_string(),
+            None => return Ok(None),
+        };
+        let exp = match value.as_str() {
+            KW_PRINT => {
+                parser.skip();
+                Self::parse_print_stat(parser)?
+            }
+            KW_EXIT | KW_EXIT_1 | KW_EXIT_2 => {
+                parser.skip();
+                Self::parse_exit_stat(parser)?
+            }
+            KW_ASSIGN => {
+                parser.skip();
+                Self::parse_assign_stat(parser)?
+            }
+            KW_IF => {
+                parser.skip();
+                Self::parse_if_stat(parser)?
+            }
+            KW_IMPORT => {
+                parser.skip();
+                Self::parse_import_stat(parser)?
+            }
+            KW_GLOBAL_SET => {
+                parser.skip();
+                Self::parse_global_stat(parser)?
+            }
+            KW_BREAK => {
+                parser.skip();
+                Self::parse_break_stat(parser)?
+            }
+            KW_CONTINUE => {
+                parser.skip();
+                Self::parse_continue_stat(parser)?
+            }
+            KW_WHILE_DO => {
+                parser.skip();
+                Self::parse_while_stat(parser)?
+            }
+            KW_PASS => {
+                parser.skip();
+                Self::parse_pass_stat(parser)?
+            }
+            KW_RETURN => {
+                parser.skip();
+                Self::parse_return_stat(parser)?
+            }
+            KW_DEL | KW_DEL2 => {
+                parser.skip();
+                Self::parse_del_stat(parser)?
+            }
+            KW_TYPE => {
+                parser.skip();
+                Self::parse_type_stat(parser)?
+            }
+            KW_ASSERT => {
+                parser.skip();
+                Self::parse_assert_stat(parser)?
+            }
+            KW_TRY => {
+                parser.skip();
+                Self::parse_try_stat(parser)?
+            }
+            KW_RAISE => {
+                parser.skip();
+                Self::parse_raise_stat(parser)?
+            }
+            KW_CMD => {
+                parser.skip();
+                Self::parse_cmd_stat(parser)?
+            }
+            KW_STACKINIT => {
+                parser.skip();
+                Self::parse_stack_init_stat(parser)?
+            }
+            KW_PUSH => {
+                parser.skip();
+                Self::parse_stack_push_stat(parser)?
+            }
+            KW_POP => {
+                parser.skip();
+                Self::parse_stack_pop_stat(parser)?
+            }
+            KW_MATCH => {
+                parser.skip();
+                Self::parse_match_stat(parser)?
+            }
+            "&&" => {
+                parser.skip();
+                Self::parse_for_each_stat(parser)?
+            }
+            KW_PLS => {
+                parser.skip();
+                Self::parse_pls_stat(parser)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(exp))
+    }
 
+    pub fn finish_exp_suffix(parser: &mut Parser, prefix_exp: Exp) -> Result<Exp, ParseError> {
         match parser.peek_value() {
             Some(v) if v == KW_FROM => Self::parse_for_stat(parser, prefix_exp),
             Some(v) if v == KW_GET_VALUE => Self::parse_suffix_assign_stat(parser, prefix_exp),
@@ -194,32 +202,29 @@ impl StatParser {
             Some(v) if v == KW_LAA1 || v == KW_GAMLAA1 => {
                 Self::parse_class_method_call_stat(parser, prefix_exp)
             }
-            _ => Ok(Stat::Call(CallStat {
-                exp: prefix_exp,
-                pos: None,
-            })),
+            _ => Ok(prefix_exp),
         }
     }
 
     // -------------------------------------------------------------------------
-    // Individual statement parsers
+    // Individual statement-style expression parsers
     // -------------------------------------------------------------------------
 
-    fn parse_print_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_print_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let args = ExpParser::parse_args(parser)?;
         parser.eat_value(KW_ENDPRINT)?;
-        Ok(Stat::Print(PrintStat { args, pos: None }))
+        Ok(Exp::Print(PrintStat { args, pos: None }))
     }
 
-    fn parse_exit_stat(_parser: &mut Parser) -> Result<Stat, ParseError> {
-        Ok(Stat::Exit(ExitStat { pos: None }))
+    fn parse_exit_stat(_parser: &mut Parser) -> Result<Exp, ParseError> {
+        Ok(Exp::Exit(ExitStat { pos: None }))
     }
 
     /// Parser for multi-assign block: `介紹返 => ... 先啦`.
-    fn parse_assign_block(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_assign_block(parser: &mut Parser) -> Result<Exp, ParseError> {
         if parser.match_value(KW_END_ASSIGN) {
             parser.skip();
-            return Ok(Stat::Pass(PassStat { pos: None }));
+            return Ok(Exp::Pass(PassStat { pos: None }));
         }
         let mut var_list = Vec::new();
         let mut exp_list = Vec::new();
@@ -234,14 +239,14 @@ impl StatParser {
             );
         }
         parser.eat_value(KW_END_ASSIGN)?;
-        Ok(Stat::AssignBlock(AssignBlockStat {
+        Ok(Exp::AssignBlock(AssignBlockStat {
             var_list,
             exp_list,
             pos: None,
         }))
     }
 
-    fn parse_assign_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_assign_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         match parser.peek_value() {
             Some(v) if v == KW_DO => {
                 parser.skip();
@@ -265,7 +270,7 @@ impl StatParser {
                     }
                     _ => {
                         let exp_list = ExpParser::parse_exp_list(parser)?;
-                        Ok(Stat::Assign(AssignStat {
+                        Ok(Exp::AssignStat(AssignStat {
                             var_list,
                             exp_list,
                             pos: None,
@@ -276,7 +281,7 @@ impl StatParser {
         }
     }
 
-    fn parse_if_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_if_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let mut elif_exps = Vec::new();
         let mut elif_blocks = Vec::new();
         let mut else_blocks = Vec::new();
@@ -285,7 +290,7 @@ impl StatParser {
         parser.eat_values(&[KW_THEN, KW_DO, "{"])?;
 
         let if_blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_kind(TokenType::SepRCurly),
         )?;
         parser.eat_kind(TokenType::SepRCurly)?;
@@ -295,7 +300,7 @@ impl StatParser {
             elif_exps.push(ExpParser::parse_exp(parser)?);
             parser.eat_values(&[KW_THEN, KW_DO, "{"])?;
             let elif_block = parser.many(
-                |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                 |p| p.match_kind(TokenType::SepRCurly),
             )?;
             parser.eat_kind(TokenType::SepRCurly)?;
@@ -305,14 +310,14 @@ impl StatParser {
         if parser.match_value(KW_ELSE_OR_NOT) {
             parser.eat_values(&[KW_ELSE_OR_NOT, KW_THEN, KW_DO, "{"])?;
             else_blocks = vec![parser.many(
-                |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                 |p| p.match_kind(TokenType::SepRCurly),
             )?];
             parser.eat_kind(TokenType::SepRCurly)?;
         }
 
-        Ok(Stat::If(IfStat {
-            if_exp,
+        Ok(Exp::If(IfStat {
+            if_exp: Box::new(if_exp),
             if_block: if_blocks,
             elif_exps,
             elif_blocks,
@@ -321,73 +326,79 @@ impl StatParser {
         }))
     }
 
-    fn parse_import_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_import_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let names = NamesParser::parse(parser)?;
-        Ok(Stat::Import(ImportStat { names, pos: None }))
+        Ok(Exp::Import(ImportStat {
+            names: Box::new(names),
+            pos: None,
+        }))
     }
 
-    fn parse_global_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_global_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let idlist = ExpParser::parse_idlist(parser)?.unwrap_or_default();
-        Ok(Stat::Global(GlobalStat { idlist, pos: None }))
+        Ok(Exp::Global(GlobalStat { idlist, pos: None }))
     }
 
-    fn parse_break_stat(_parser: &mut Parser) -> Result<Stat, ParseError> {
-        Ok(Stat::Break(BreakStat { pos: None }))
+    fn parse_break_stat(_parser: &mut Parser) -> Result<Exp, ParseError> {
+        Ok(Exp::Break(BreakStat { pos: None }))
     }
 
-    fn parse_continue_stat(_parser: &mut Parser) -> Result<Stat, ParseError> {
-        Ok(Stat::Continue(ContinueStat { pos: None }))
+    fn parse_continue_stat(_parser: &mut Parser) -> Result<Exp, ParseError> {
+        Ok(Exp::Continue(ContinueStat { pos: None }))
     }
 
-    fn parse_while_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_while_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_value(KW_WHILE),
         )?;
         parser.eat_value(KW_WHILE)?;
         let cond_exp = ExpParser::parse_exp(parser)?;
         parser.eat_value(KW_WHI_END)?;
-        Ok(Stat::While(WhileStat {
-            cond_exp: Exp::Unop(UnopExp {
+        Ok(Exp::While(WhileStat {
+            cond_exp: Box::new(Exp::Unop(UnopExp {
                 op: "not".into(),
                 exp: Box::new(cond_exp),
                 pos: None,
-            }),
+            })),
             blocks,
             pos: None,
         }))
     }
 
-    fn parse_pass_stat(_parser: &mut Parser) -> Result<Stat, ParseError> {
-        Ok(Stat::Pass(PassStat { pos: None }))
+    fn parse_pass_stat(_parser: &mut Parser) -> Result<Exp, ParseError> {
+        Ok(Exp::Pass(PassStat { pos: None }))
     }
 
-    fn parse_return_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_return_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let exps = ExpParser::parse_exp_list(parser)?;
-        Ok(Stat::Return(ReturnStat { exps, pos: None }))
+        Ok(Exp::Return(ReturnStat { exps, pos: None }))
     }
 
-    fn parse_del_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_del_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let exps = ExpParser::parse_exp_list(parser)?;
-        Ok(Stat::Del(DelStat { exps, pos: None }))
+        Ok(Exp::Del(DelStat { exps, pos: None }))
     }
 
-    fn parse_type_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_type_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let exps = vec![ExpParser::parse_exp(parser)?];
-        Ok(Stat::Type(TypeStat { exps, pos: None }))
+        Ok(Exp::Type(TypeStat { exps, pos: None }))
     }
 
-    fn parse_assert_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_assert_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let exps = ExpParser::parse_exp(parser)?;
-        Ok(Stat::Assert(AssertStat { exps, pos: None }))
+        Ok(Exp::Assert(AssertStat {
+            exps: Box::new(exps),
+            pos: None,
+        }))
     }
 
-    fn parse_try_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_try_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         parser.eat_value(KW_DO)?;
         parser.eat_kind(TokenType::SepLCurly)?;
 
         let try_blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_kind(TokenType::SepRCurly),
         )?;
         parser.eat_kind(TokenType::SepRCurly)?;
@@ -398,7 +409,7 @@ impl StatParser {
         parser.eat_value(KW_DO)?;
         parser.eat_kind(TokenType::SepLCurly)?;
         let mut except_blocks = vec![parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_kind(TokenType::SepRCurly),
         )?];
         parser.eat_kind(TokenType::SepRCurly)?;
@@ -410,7 +421,7 @@ impl StatParser {
             parser.eat_value(KW_DO)?;
             parser.eat_kind(TokenType::SepLCurly)?;
             except_blocks.push(parser.many(
-                |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                 |p| p.match_kind(TokenType::SepRCurly),
             )?);
             parser.eat_kind(TokenType::SepRCurly)?;
@@ -421,7 +432,7 @@ impl StatParser {
             parser.eat_value(KW_DO)?;
             parser.eat_kind(TokenType::SepLCurly)?;
             let blocks = parser.many(
-                |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                 |p| p.match_kind(TokenType::SepRCurly),
             )?;
             parser.eat_kind(TokenType::SepRCurly)?;
@@ -430,7 +441,7 @@ impl StatParser {
             Vec::new()
         };
 
-        Ok(Stat::Try(TryStat {
+        Ok(Exp::Try(TryStat {
             try_blocks,
             except_exps,
             except_blocks,
@@ -439,63 +450,63 @@ impl StatParser {
         }))
     }
 
-    fn parse_raise_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_raise_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let name_exp = ExpParser::parse_exp(parser)?;
         parser.eat_value(KW_RAISE_END)?;
-        Ok(Stat::Raise(RaiseStat {
-            name_exp,
+        Ok(Exp::Raise(RaiseStat {
+            name_exp: Box::new(name_exp),
             pos: None,
         }))
     }
 
-    fn parse_cmd_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_cmd_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let args = ExpParser::parse_args(parser)?;
-        Ok(Stat::Cmd(CmdStat { args, pos: None }))
+        Ok(Exp::Cmd(CmdStat { args, pos: None }))
     }
 
-    fn parse_for_stat(parser: &mut Parser, id: Exp) -> Result<Stat, ParseError> {
+    fn parse_for_stat(parser: &mut Parser, id: Exp) -> Result<Exp, ParseError> {
         parser.eat_value(KW_FROM)?;
         let from_exp = ExpParser::parse_exp(parser)?;
         parser.eat_value(KW_TO)?;
         let to_exp = ExpParser::parse_exp(parser)?;
         let blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_value(KW_ENDFOR),
         )?;
         parser.eat_value(KW_ENDFOR)?;
-        Ok(Stat::For(ForStat {
-            var: id,
-            from_exp,
-            to_exp,
+        Ok(Exp::For(ForStat {
+            var: Box::new(id),
+            from_exp: Box::new(from_exp),
+            to_exp: Box::new(to_exp),
             blocks,
             pos: None,
         }))
     }
 
-    fn parse_func_def_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_func_def_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let name_tk = parser.eat_kind(TokenType::Identifier)?;
         let args = ExpParser::parse_idlist(parser)?.unwrap_or_default();
         parser.eat_any_value(&[KW_FUNC_BEGIN, KW_DO])?;
         let blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_value(KW_FUNC_END),
         )?;
         parser.eat_value(KW_FUNC_END)?;
-        Ok(Stat::FunctionDef(FunctionDefStat {
-            name_exp: Exp::Id(IdExp {
+        Ok(Exp::FunctionDef(FunctionDefStat {
+            name_exp: Box::new(Exp::Id(IdExp {
                 name: name_tk.value,
                 pos: None,
-            }),
+            })),
             args,
             blocks,
             pos: None,
         }))
     }
 
-    fn parse_suffix_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Stat, ParseError> {
+    fn parse_suffix_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Exp, ParseError> {
         parser.skip();
         let var_list = Self::parse_var_list(parser)?;
-        Ok(Stat::Assign(AssignStat {
+        Ok(Exp::AssignStat(AssignStat {
             var_list,
             exp_list: vec![prefix_exp],
             pos: None,
@@ -505,39 +516,36 @@ impl StatParser {
     fn parse_class_method_call_stat(
         parser: &mut Parser,
         prefix_exp: Exp,
-    ) -> Result<Stat, ParseError> {
+    ) -> Result<Exp, ParseError> {
         parser.eat_any_value(&[KW_LAA1, KW_GAMLAA1])?;
-        Ok(Stat::Call(CallStat {
-            exp: prefix_exp,
-            pos: None,
-        }))
+        Ok(prefix_exp)
     }
 
-    fn parse_list_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Stat, ParseError> {
+    fn parse_list_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Exp, ParseError> {
         parser.eat_value(KW_LST_ASSIGN)?;
         parser.eat_value(KW_DO)?;
         let varlist = Self::parse_var_list(parser)?;
-        Ok(Stat::Assign(AssignStat {
+        Ok(Exp::AssignStat(AssignStat {
             var_list: varlist,
             exp_list: vec![prefix_exp],
             pos: None,
         }))
     }
 
-    fn parse_set_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Stat, ParseError> {
+    fn parse_set_assign_stat(parser: &mut Parser, prefix_exp: Exp) -> Result<Exp, ParseError> {
         parser.eat_value(KW_SET_ASSIGN)?;
         parser.eat_value(KW_DO)?;
         let varlist = Self::parse_var_list(parser)?;
-        Ok(Stat::Assign(AssignStat {
+        Ok(Exp::AssignStat(AssignStat {
             var_list: varlist,
             exp_list: vec![prefix_exp],
             pos: None,
         }))
     }
 
-    fn parse_stack_init_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_stack_init_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let exps = ExpParser::parse_exp(parser)?;
-        Ok(Stat::Assign(AssignStat {
+        Ok(Exp::AssignStat(AssignStat {
             var_list: vec![exps.clone()],
             exp_list: vec![Exp::FuncCall(FuncCallExp {
                 prefix_exp: Box::new(Exp::Id(IdExp {
@@ -551,36 +559,36 @@ impl StatParser {
         }))
     }
 
-    fn parse_stack_push_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_stack_push_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         parser.eat_value(KW_DO)?;
         let exps = ExpParser::parse_exp(parser)?;
         let args = ExpParser::parse_args(parser)?;
-        Ok(Stat::MethodCall(MethodCallStat {
-            name_exp: exps,
-            method: Exp::Id(IdExp {
+        Ok(Exp::MethodCall(MethodCallStat {
+            name_exp: Box::new(exps),
+            method: Box::new(Exp::Id(IdExp {
                 name: "push".into(),
                 pos: None,
-            }),
+            })),
             args,
             pos: None,
         }))
     }
 
-    fn parse_stack_pop_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_stack_pop_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         parser.eat_value(KW_DO)?;
         let exps = ExpParser::parse_exp(parser)?;
-        Ok(Stat::MethodCall(MethodCallStat {
-            name_exp: exps,
-            method: Exp::Id(IdExp {
+        Ok(Exp::MethodCall(MethodCallStat {
+            name_exp: Box::new(exps),
+            method: Box::new(Exp::Id(IdExp {
                 name: "pop".into(),
                 pos: None,
-            }),
+            })),
             args: Vec::new(),
             pos: None,
         }))
     }
 
-    fn parse_match_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_match_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let mut match_val = Vec::new();
         let mut match_block = Vec::new();
         let mut default_match_block = Vec::new();
@@ -597,7 +605,7 @@ impl StatParser {
                     parser.eat_value(KW_DO)?;
                     parser.eat_kind(TokenType::SepLCurly)?;
                     let block = parser.many(
-                        |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                        |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                         |p| p.match_kind(TokenType::SepRCurly),
                     )?;
                     parser.eat_kind(TokenType::SepRCurly)?;
@@ -607,7 +615,7 @@ impl StatParser {
                     parser.eat_value(KW_DO)?;
                     parser.eat_kind(TokenType::SepLCurly)?;
                     default_match_block = parser.many(
-                        |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                        |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                         |p| p.match_kind(TokenType::SepRCurly),
                     )?;
                     parser.eat_kind(TokenType::SepRCurly)?;
@@ -627,8 +635,8 @@ impl StatParser {
         }
 
         parser.eat_value(KW_FUNC_END)?;
-        Ok(Stat::Match(MatchStat {
-            match_id,
+        Ok(Exp::Match(MatchStat {
+            match_id: Box::new(match_id),
             match_val,
             match_block,
             default_match_block,
@@ -636,18 +644,18 @@ impl StatParser {
         }))
     }
 
-    fn parse_for_each_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_for_each_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let id_list = ExpParser::parse_idlist(parser)?.unwrap_or_default();
         parser.eat_value(KW_IN)?;
         let exp_list = ExpParser::parse_exp_list(parser)?;
         parser.eat_value(KW_DO)?;
         parser.eat_kind(TokenType::SepLCurly)?;
         let blocks = parser.many(
-            |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
             |p| p.match_kind(TokenType::SepRCurly),
         )?;
         parser.eat_kind(TokenType::SepRCurly)?;
-        Ok(Stat::ForEach(ForEachStat {
+        Ok(Exp::ForEach(ForEachStat {
             id_list,
             exp_list,
             blocks,
@@ -655,27 +663,17 @@ impl StatParser {
         }))
     }
 
-    fn parse_call_native_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
-        let tk = parser.eat_kind(TokenType::CallNativeExpr)?;
-        let code = if tk.value.len() > 8 {
-            tk.value[3..tk.value.chars().count() as usize - 5].to_string()
-        } else {
-            tk.value
-        };
-        Ok(Stat::Extend(ExtendStat { code, pos: None }))
-    }
-
-    fn parse_pls_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_pls_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         let func_name = ExpParser::parse_exp(parser)?;
         parser.eat_value(KW_LAA1)?;
-        Ok(Stat::FuncCall(FuncCallStat {
-            func_name,
+        Ok(Exp::FuncCall(FuncCallExp {
+            prefix_exp: Box::new(func_name),
             args: Vec::new(),
             pos: None,
         }))
     }
 
-    fn parse_class_def(parser: &mut Parser, class_name: Exp) -> Result<Stat, ParseError> {
+    fn parse_class_def(parser: &mut Parser, class_name: Exp) -> Result<Exp, ParseError> {
         parser.eat_kind(TokenType::SepLCurly)?;
         let class_extend = if parser.match_value(KW_EXTEND) {
             parser.skip();
@@ -688,15 +686,15 @@ impl StatParser {
             |p| p.match_kind(TokenType::SepRCurly),
         )?;
         parser.eat_kind(TokenType::SepRCurly)?;
-        Ok(Stat::ClassDef(ClassDefStat {
-            class_name,
+        Ok(Exp::ClassDef(ClassDefStat {
+            class_name: Box::new(class_name),
             class_extend,
             class_blocks,
             pos: None,
         }))
     }
 
-    fn parse_class_block(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_class_block(parser: &mut Parser) -> Result<Exp, ParseError> {
         match parser.peek_value() {
             Some(v) if v == KW_METHOD => {
                 parser.skip();
@@ -705,12 +703,12 @@ impl StatParser {
                 parser.eat_value(KW_DO)?;
                 parser.eat_kind(TokenType::SepLCurly)?;
                 let blocks = parser.many(
-                    |p| Self::parse(p).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+                    |p| Self::parse(p).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
                     |p| p.match_kind(TokenType::SepRCurly),
                 )?;
                 parser.eat_kind(TokenType::SepRCurly)?;
-                Ok(Stat::MethodDef(MethodDefStat {
-                    name_exp,
+                Ok(Exp::MethodDef(MethodDefStat {
+                    name_exp: Box::new(name_exp),
                     args,
                     class_blocks: blocks,
                     pos: None,
@@ -726,16 +724,16 @@ impl StatParser {
                 parser.eat_kind(TokenType::SepLCurly)?;
                 let attrs = ExpParser::parse_attrs_def(parser)?;
                 parser.eat_kind(TokenType::SepRCurly)?;
-                Ok(Stat::AttrDef(AttrDefStat {
+                Ok(Exp::AttrDef(AttrDefStat {
                     attrs_list: attrs,
                     pos: None,
                 }))
             }
-            _ => Self::parse(parser).map(|s| s.unwrap_or(Stat::Pass(PassStat { pos: None }))),
+            _ => Self::parse(parser).map(|s| s.unwrap_or(Exp::Pass(PassStat { pos: None }))),
         }
     }
 
-    fn parse_class_assign_stat(parser: &mut Parser) -> Result<Stat, ParseError> {
+    fn parse_class_assign_stat(parser: &mut Parser) -> Result<Exp, ParseError> {
         Err(ParseError::syntax(
             parser.peek_token().unwrap_or(&Token {
                 pos: Pos::simple(0, 0),
@@ -748,7 +746,7 @@ impl StatParser {
         ))
     }
 
-    fn parse_macro_def(parser: &mut Parser, macro_name: Exp) -> Result<Stat, ParseError> {
+    fn parse_macro_def(parser: &mut Parser, macro_name: Exp) -> Result<Exp, ParseError> {
         let name = match macro_name {
             Exp::Id(IdExp { name, .. }) => name,
             _ => {
@@ -797,7 +795,7 @@ impl StatParser {
             },
         );
 
-        Ok(Stat::MacroDef(MacroDefStat {
+        Ok(Exp::MacroDef(MacroDefStat {
             match_pats: match_rules,
             match_block: match_blocks,
             pos: None,

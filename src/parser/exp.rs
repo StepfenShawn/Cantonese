@@ -6,7 +6,7 @@
 use crate::ast::{
     AnnotationExp, AssignExp, BinopExp, ConcatExp, Exp, FalseExp, FuncCallExp, IdExp, IfElseExp,
     LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp, MetaIdExp, NullExp, NumeralExp,
-    ObjectAccessExp, ParensExp, Stat, StringExp, TrueExp, UnopExp, VarArgExp,
+    ObjectAccessExp, ParensExp, StringExp, TrueExp, UnopExp, VarArgExp,
 };
 use crate::lexer::keywords::*;
 use crate::lexer::token::{Pos, Token, TokenType};
@@ -29,8 +29,21 @@ impl ExpParser {
     }
 
     /// Entry point: delegates to the lowest-precedence parser.
+    ///
+    /// Every construct in the language is an expression, so keyword-led
+    /// constructs (`print`, `if`, loops, definitions, ...) can appear wherever
+    /// an expression is expected. Statement-style suffixes such as `就係` are
+    /// applied by [`StatParser::parse`] at statement boundaries so they do not
+    /// steal tokens from an enclosing expression.
     pub fn parse_exp(parser: &mut Parser) -> Result<Exp, ParseError> {
-        with_pos(parser, Self::parse_exp13)
+        with_pos(parser, Self::parse_exp_inner)
+    }
+
+    fn parse_exp_inner(parser: &mut Parser) -> Result<Exp, ParseError> {
+        if let Some(exp) = StatParser::try_parse_keyword_exp(parser)? {
+            return Ok(exp);
+        }
+        Self::parse_exp13(parser)
     }
 
     // exp1 ==> exp2
@@ -401,14 +414,18 @@ impl ExpParser {
                 let tk = parser.eat_kind(TokenType::Identifier)?;
                 let ct_registry = parser.compile_time_registry.clone();
                 if let Some(ctfn) = ct_registry.get(&tk.value) {
-                    if parser.peek_type() == Some(TokenType::SepLParen) {
-                        return ctfn.execute(parser);
-                    }
+                    return ctfn.execute(parser);
                 }
-                Exp::MetaId(MetaIdExp {
-                    name: tk.value.clone(),
-                    pos: None,
-                })
+                return Err(ParseError::syntax(
+                    parser.peek_token().unwrap_or(&Token {
+                        pos: Pos::simple(0, 0),
+                        typ: TokenType::EOF,
+                        value: "EOF".into(),
+                    }),
+                    parser.file_path,
+                    format!("谂唔到{}係乜Q", tk.value),
+                    "幫緊你幫緊你",
+                ));
             }
             Some(TokenType::SepLParen) => Self::parse_parens_exp(parser)?,
             Some(TokenType::Keyword) if parser.match_value("$$") => {
@@ -547,10 +564,9 @@ impl ExpParser {
                         parser.file_path,
                         parser.macro_registry.clone(),
                     );
-                    let expanded_stat = StatParser::parse(&mut sub_parser)?;
-                    return match expanded_stat {
-                        Some(Stat::Call(call)) => Ok(call.exp),
-                        Some(stat) => Ok(Exp::StatExpansion(Box::new(stat))),
+                    let expanded_exp = StatParser::parse(&mut sub_parser)?;
+                    return match expanded_exp {
+                        Some(exp) => Ok(exp),
                         None => Err(ParseError::unexpected_eof(
                             parser.file_path,
                             parser.cur_pos(),

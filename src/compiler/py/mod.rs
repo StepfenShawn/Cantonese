@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use crate::ast::{
     AnnotationExp, AssertStat, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp,
-    BreakStat, CallStat, ClassDefStat, CmdStat, ConcatExp, ContinueStat, DelStat, ExitStat, Exp,
-    ExtendStat, FalseExp, ForEachStat, ForStat, FuncCallExp, FuncCallStat, FuncTypeDefStat,
-    FunctionDefStat, GlobalStat, IdExp, IfElseExp, IfStat, ImportStat, LambdaExp, ListAccessExp,
-    ListExp, MapExp, MappingExp, MatchStat, MethodCallStat, MethodDefStat, NamesExp, NullExp,
-    NumeralExp, ObjectAccessExp, ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat, Stat,
-    StringExp, TrueExp, TryStat, TypeStat, UnopExp, WhileStat,
+    BreakStat, ClassDefStat, CmdStat, ConcatExp, ContinueStat, DelStat, ExitStat, Exp, ExtendStat,
+    FalseExp, ForEachStat, ForStat, FuncCallExp, FuncTypeDefStat, FunctionDefStat, GlobalStat,
+    IdExp, IfElseExp, IfStat, ImportStat, LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp,
+    MatchStat, MethodCallStat, MethodDefStat, NamesExp, NullExp, NumeralExp, ObjectAccessExp,
+    ParensExp, PassStat, PrintStat, RaiseStat, ReturnStat, StringExp, TrueExp, TryStat, TypeStat,
+    UnopExp, WhileStat,
 };
 use crate::compiler::{CodegenError, LineMap};
 use crate::lexer::Lexer;
@@ -44,52 +44,19 @@ impl Codegen {
         (self.code, self.line_mmap)
     }
 
-    /// Generate Python code for a list of statements.
-    pub fn codegen_stats(&mut self, stats: &[Stat]) -> Result<String, CodegenError> {
+    /// Generate Python code for a list of expressions.
+    pub fn codegen_stats(&mut self, stats: &[Exp]) -> Result<String, CodegenError> {
         for stat in stats {
             self.codegen_stat(stat)?;
         }
         Ok(self.code.clone())
     }
 
-    fn update_line_map(&mut self, stat: &Stat, s: &str) {
+    fn update_line_map(&mut self, exp: &Exp, s: &str) {
         let start = self.line;
         self.line += s.chars().filter(|&c| c == '\n').count();
         let end = self.line;
-        let pos = match stat {
-            Stat::FuncCall(s) => s.pos.clone(),
-            Stat::If(s) => s.pos.clone(),
-            Stat::Print(s) => s.pos.clone(),
-            Stat::Pass(s) => s.pos.clone(),
-            Stat::Assign(s) => s.pos.clone(),
-            Stat::AssignBlock(s) => s.pos.clone(),
-            Stat::For(s) => s.pos.clone(),
-            Stat::ForEach(s) => s.pos.clone(),
-            Stat::While(s) => s.pos.clone(),
-            Stat::FunctionDef(s) => s.pos.clone(),
-            Stat::FuncTypeDef(s) => s.pos.clone(),
-            Stat::MethodDef(s) => s.pos.clone(),
-            Stat::AttrDef(s) => s.pos.clone(),
-            Stat::ClassDef(s) => s.pos.clone(),
-            Stat::Import(s) => s.pos.clone(),
-            Stat::Raise(s) => s.pos.clone(),
-            Stat::Try(s) => s.pos.clone(),
-            Stat::Global(s) => s.pos.clone(),
-            Stat::Break(s) => s.pos.clone(),
-            Stat::Continue(s) => s.pos.clone(),
-            Stat::Type(s) => s.pos.clone(),
-            Stat::Assert(s) => s.pos.clone(),
-            Stat::Return(s) => s.pos.clone(),
-            Stat::Del(s) => s.pos.clone(),
-            Stat::Cmd(s) => s.pos.clone(),
-            Stat::MethodCall(s) => s.pos.clone(),
-            Stat::Call(s) => s.pos.clone(),
-            Stat::Match(s) => s.pos.clone(),
-            Stat::Extend(s) => s.pos.clone(),
-            Stat::Exit(s) => s.pos.clone(),
-            Stat::MacroDef(s) => s.pos.clone(),
-        };
-        if let Some(span) = pos {
+        if let Some(span) = exp.pos() {
             for py_lineno in start..end {
                 let entry = self.line_mmap.entry(py_lineno).or_default();
                 for can_lineno in span.start.line..=span.end.line {
@@ -101,7 +68,7 @@ impl Codegen {
         }
     }
 
-    fn emit(&mut self, s: &str, stat: &Stat) {
+    fn emit(&mut self, s: &str, stat: &Exp) {
         let s = format!("{}{}", self.tab, s);
         self.update_line_map(stat, &s);
         self.code.push_str(&s);
@@ -210,9 +177,12 @@ impl Codegen {
             Exp::AttrAccess(_) => Err(CodegenError::Unsupported(
                 "attribute access suffix in expression context".to_string(),
             )),
-            Exp::MetaId(_) | Exp::PatRep(_) | Exp::BlockRep(_) | Exp::StatExpansion(_) => Err(
-                CodegenError::Unsupported("macro-related expression node".to_string()),
-            ),
+            Exp::MetaId(_) | Exp::PatRep(_) | Exp::BlockRep(_) => Err(CodegenError::Unsupported(
+                "macro-related expression node".to_string(),
+            )),
+            _ => Err(CodegenError::Unsupported(
+                "expression form cannot be used as a value in Python codegen".to_string(),
+            )),
         }
     }
 
@@ -238,20 +208,20 @@ impl Codegen {
         }
     }
 
-    pub fn codegen_stat(&mut self, stat: &Stat) -> Result<(), CodegenError> {
+    pub fn codegen_stat(&mut self, stat: &Exp) -> Result<(), CodegenError> {
         match stat {
-            Stat::Print(PrintStat { args, .. }) => {
+            Exp::Print(PrintStat { args, .. }) => {
                 let args_s = self.codegen_args(args)?;
                 self.emit(&format!("print({})\n", args_s), stat);
             }
-            Stat::Assign(AssignStat {
+            Exp::AssignStat(AssignStat {
                 var_list, exp_list, ..
             }) => {
                 let vars_s = self.codegen_args(var_list)?;
                 let exps_s = self.codegen_args(exp_list)?;
                 self.emit(&format!("{} = {}\n", vars_s, exps_s), stat);
             }
-            Stat::AssignBlock(AssignBlockStat {
+            Exp::AssignBlock(AssignBlockStat {
                 var_list, exp_list, ..
             }) => {
                 for (var, exp) in var_list.iter().zip(exp_list.iter()) {
@@ -260,19 +230,19 @@ impl Codegen {
                     self.emit(&format!("{} = {}\n", var_s, exp_s), stat);
                 }
             }
-            Stat::Exit(ExitStat { .. }) => {
+            Exp::Exit(ExitStat { .. }) => {
                 self.emit("exit()\n", stat);
             }
-            Stat::Pass(PassStat { .. }) => {
+            Exp::Pass(PassStat { .. }) => {
                 self.emit("pass\n", stat);
             }
-            Stat::Break(BreakStat { .. }) => {
+            Exp::Break(BreakStat { .. }) => {
                 self.emit("break\n", stat);
             }
-            Stat::Continue(ContinueStat { .. }) => {
+            Exp::Continue(ContinueStat { .. }) => {
                 self.emit("continue\n", stat);
             }
-            Stat::If(IfStat {
+            Exp::If(IfStat {
                 if_exp,
                 if_block,
                 elif_exps,
@@ -293,7 +263,7 @@ impl Codegen {
                     self.codegen_block(&else_blocks[0])?;
                 }
             }
-            Stat::Try(TryStat {
+            Exp::Try(TryStat {
                 try_blocks,
                 except_exps,
                 except_blocks,
@@ -312,18 +282,18 @@ impl Codegen {
                     self.codegen_block(finally_blocks)?;
                 }
             }
-            Stat::Raise(RaiseStat { name_exp, .. }) => {
+            Exp::Raise(RaiseStat { name_exp, .. }) => {
                 let exp_s = self.codegen_expr(name_exp)?;
                 self.emit(&format!("raise {}\n", exp_s), stat);
             }
-            Stat::While(WhileStat {
+            Exp::While(WhileStat {
                 cond_exp, blocks, ..
             }) => {
                 let cond_s = self.codegen_expr(cond_exp)?;
                 self.emit(&format!("while {}:\n", cond_s), stat);
                 self.codegen_block(blocks)?;
             }
-            Stat::For(ForStat {
+            Exp::For(ForStat {
                 var,
                 from_exp,
                 to_exp,
@@ -339,7 +309,7 @@ impl Codegen {
                 );
                 self.codegen_block(blocks)?;
             }
-            Stat::FunctionDef(FunctionDefStat {
+            Exp::FunctionDef(FunctionDefStat {
                 name_exp,
                 args,
                 blocks,
@@ -350,38 +320,31 @@ impl Codegen {
                 self.emit(&format!("def {}({}):\n", name_s, args_s), stat);
                 self.codegen_block(blocks)?;
             }
-            Stat::FuncCall(FuncCallStat {
-                func_name, args, ..
-            }) => {
-                let name_s = self.codegen_expr(func_name)?;
-                let args_s = self.codegen_args(args)?;
-                self.emit(&format!("{}({})\n", name_s, args_s), stat);
-            }
-            Stat::Import(ImportStat { names, .. }) => {
+            Exp::Import(ImportStat { names, .. }) => {
                 let imports = self.codegen_import(names)?;
                 for import in imports {
                     self.emit(&format!("{}\n", import), stat);
                 }
             }
-            Stat::Return(ReturnStat { exps, .. }) => {
+            Exp::Return(ReturnStat { exps, .. }) => {
                 let exps_s = self.codegen_args(exps)?;
                 self.emit(&format!("return {}\n", exps_s), stat);
             }
-            Stat::Del(DelStat { exps, .. }) => {
+            Exp::Del(DelStat { exps, .. }) => {
                 let exps_s = self.codegen_args(exps)?;
                 self.emit(&format!("del {}\n", exps_s), stat);
             }
-            Stat::Type(TypeStat { exps, .. }) => {
+            Exp::Type(TypeStat { exps, .. }) => {
                 if let Some(exp) = exps.first() {
                     let exp_s = self.codegen_expr(exp)?;
                     self.emit(&format!("print(type({}))\n", exp_s), stat);
                 }
             }
-            Stat::Assert(AssertStat { exps, .. }) => {
+            Exp::Assert(AssertStat { exps, .. }) => {
                 let exp_s = self.codegen_expr(exps)?;
                 self.emit(&format!("assert {}\n", exp_s), stat);
             }
-            Stat::ClassDef(ClassDefStat {
+            Exp::ClassDef(ClassDefStat {
                 class_name,
                 class_extend,
                 class_blocks,
@@ -396,7 +359,7 @@ impl Codegen {
                 self.emit(&format!("class {}({}):\n", name_s, extend_s), stat);
                 self.codegen_block(class_blocks)?;
             }
-            Stat::MethodDef(MethodDefStat {
+            Exp::MethodDef(MethodDefStat {
                 name_exp,
                 args,
                 class_blocks,
@@ -407,7 +370,7 @@ impl Codegen {
                 self.emit(&format!("def {}({}):\n", name_s, args_s), stat);
                 self.codegen_block(class_blocks)?;
             }
-            Stat::AttrDef(AttrDefStat { attrs_list, .. }) => {
+            Exp::AttrDef(AttrDefStat { attrs_list, .. }) => {
                 let names: Vec<String> = attrs_list
                     .iter()
                     .map(|attr| self.attr_def_name(attr))
@@ -427,38 +390,34 @@ impl Codegen {
                     stat,
                 );
             }
-            Stat::MethodCall(MethodCallStat {
+            Exp::MethodCall(MethodCallStat {
                 name_exp,
                 method,
                 args,
                 ..
             }) => {
                 let name_s = self.codegen_expr(name_exp)?;
-                let method_s = match method {
+                let method_s = match &**method {
                     Exp::Id(IdExp { name, .. }) => name.clone(),
                     _ => self.codegen_expr(method)?,
                 };
                 let args_s = self.codegen_args(args)?;
                 self.emit(&format!("{}.{}({})\n", name_s, method_s, args_s), stat);
             }
-            Stat::Cmd(CmdStat { args, .. }) => {
+            Exp::Cmd(CmdStat { args, .. }) => {
                 let args_s = self.codegen_args(args)?;
                 self.emit(&format!("os.system({})\n", args_s), stat);
             }
-            Stat::Call(CallStat { exp, .. }) => {
-                let exp_s = self.codegen_expr(exp)?;
-                self.emit(&format!("{}\n", exp_s), stat);
-            }
-            Stat::Global(GlobalStat { idlist, .. }) => {
+            Exp::Global(GlobalStat { idlist, .. }) => {
                 let ids_s = self.codegen_args(idlist)?;
                 self.emit(&format!("global {}\n", ids_s), stat);
             }
-            Stat::Extend(ExtendStat { code, .. }) => {
+            Exp::Extend(ExtendStat { code, .. }) => {
                 for line in code.split('\n') {
                     self.emit(&format!("{}\n", line), stat);
                 }
             }
-            Stat::Match(MatchStat {
+            Exp::Match(MatchStat {
                 match_id,
                 match_val,
                 match_block,
@@ -477,7 +436,7 @@ impl Codegen {
                     self.codegen_block(default_match_block)?;
                 }
             }
-            Stat::ForEach(ForEachStat {
+            Exp::ForEach(ForEachStat {
                 id_list,
                 exp_list,
                 blocks,
@@ -488,17 +447,21 @@ impl Codegen {
                 self.emit(&format!("for {} in {}:\n", ids_s, exps_s), stat);
                 self.codegen_block(blocks)?;
             }
-            Stat::FuncTypeDef(FuncTypeDefStat { .. }) => {
+            Exp::FuncTypeDef(FuncTypeDefStat { .. }) => {
                 // Type signatures are not emitted as Python code.
             }
-            Stat::MacroDef(_) => {
+            Exp::MacroDef(_) => {
                 // Macros are expanded at parse time; nothing to emit.
+            }
+            _ => {
+                let exp_s = self.codegen_expr(stat)?;
+                self.emit(&format!("{}\n", exp_s), stat);
             }
         }
         Ok(())
     }
 
-    fn codegen_block(&mut self, blocks: &[Stat]) -> Result<(), CodegenError> {
+    fn codegen_block(&mut self, blocks: &[Exp]) -> Result<(), CodegenError> {
         let saved = self.tab.clone();
         self.tab.push('\t');
         if blocks.is_empty() {

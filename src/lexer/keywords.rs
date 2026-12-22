@@ -59,7 +59,6 @@ pub const KW_MATCH: &str = "睇撚住";
 pub const KW_CASE: &str = "撞見";
 pub const KW_DEL: &str = "冇鳩用";
 pub const KW_DEL2: &str = "冇撚用";
-pub const KW_CALL_NATIVE: &str = "我係二五仔";
 pub const KW_MACRO_DEF: &str = "袋仔的法寶";
 
 pub static KEYWORDS: &[&str] = &[
@@ -123,6 +122,5 @@ pub static KEYWORDS: &[&str] = &[
     KW_CASE,
     KW_DEL,
     KW_DEL2,
-    KW_CALL_NATIVE,
     KW_MACRO_DEF,
 ];

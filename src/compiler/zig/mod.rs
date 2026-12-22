@@ -4,11 +4,11 @@ mod utils;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    AnnotationExp, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp, CallStat,
-    ClassDefStat, ConcatExp, Exp, FalseExp, ForEachStat, ForStat, FuncCallExp, FuncCallStat,
-    FunctionDefStat, IdExp, IfElseExp, IfStat, ListAccessExp, ListExp, MapExp, MappingExp,
-    MethodDefStat, NamesExp, NullExp, NumeralExp, ObjectAccessExp, ParensExp, PrintStat,
-    ReturnStat, Stat, StringExp, TrueExp, TypeStat, UnopExp, WhileStat,
+    AnnotationExp, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp, ClassDefStat,
+    ConcatExp, Exp, FalseExp, ForEachStat, ForStat, FuncCallExp, FunctionDefStat, IdExp, IfElseExp,
+    IfStat, ListAccessExp, ListExp, MapExp, MappingExp, MethodDefStat, NamesExp, NullExp,
+    NumeralExp, ObjectAccessExp, ParensExp, PrintStat, ReturnStat, StringExp, TrueExp, TypeStat,
+    UnopExp, WhileStat,
 };
 use crate::lexer::Lexer;
 use crate::lexer::span::Span;
@@ -105,16 +105,16 @@ impl ZigCodegen {
         }
     }
 
-    fn emit_stat(&mut self, text: &str, stat: &Stat) {
-        self.emit_line(text, stat_span(stat));
+    fn emit_stat(&mut self, text: &str, stat: &Exp) {
+        self.emit_line(text, stat.pos());
     }
 
     /// Generate a complete Zig translation unit.
-    pub fn codegen_program(&mut self, stats: &[Stat]) -> Result<String, CodegenError> {
+    pub fn codegen_program(&mut self, stats: &[Exp]) -> Result<String, CodegenError> {
         let mut functions: Vec<&FunctionDefStat> = Vec::new();
         for stat in stats {
-            if let Stat::FunctionDef(function) = stat {
-                let name = match &function.name_exp {
+            if let Exp::FunctionDef(function) = stat {
+                let name = match &*function.name_exp {
                     Exp::Id(IdExp { name, .. }) => name.clone(),
                     _ => {
                         return Err(CodegenError::Unsupported(
@@ -132,14 +132,14 @@ impl ZigCodegen {
         let mut classes: Vec<&ClassDefStat> = Vec::new();
         let mut method_definitions: Vec<(String, &MethodDefStat)> = Vec::new();
         for stat in stats {
-            if let Stat::ClassDef(class) = stat {
+            if let Exp::ClassDef(class) = stat {
                 let class_name = class_name(class)?;
                 let class_id = self.ident(&class_name);
                 self.classes.insert(class_name.clone(), class_id.clone());
                 classes.push(class);
 
                 for block in &class.class_blocks {
-                    if let Stat::MethodDef(method) = block {
+                    if let Exp::MethodDef(method) = block {
                         let method_name = method_name(method)?;
                         let key = format!("{}::{}", class_name, method_name);
                         let zig_name = format!("cantonese_method_{}", self.fresh_temp("method"));
@@ -176,9 +176,9 @@ impl ZigCodegen {
         let saved_tab = self.tab.clone();
         self.tab = "    ".to_string();
 
-        let body: Vec<Stat> = stats
+        let body: Vec<Exp> = stats
             .iter()
-            .filter(|stat| !matches!(stat, Stat::FunctionDef(_)))
+            .filter(|stat| !matches!(stat, Exp::FunctionDef(_)))
             .cloned()
             .collect();
         let mut vars = Vec::new();
@@ -201,7 +201,7 @@ impl ZigCodegen {
     }
 
     fn function_zig_name(&self, function: &FunctionDefStat) -> Result<String, CodegenError> {
-        match &function.name_exp {
+        match &*function.name_exp {
             Exp::Id(IdExp { name, .. }) => {
                 self.functions.get(name).cloned().ok_or_else(|| {
                     CodegenError::Unsupported(format!("unknown function `{}`", name))
@@ -247,7 +247,7 @@ impl ZigCodegen {
         &mut self,
         zig_name: &str,
         args: &[Exp],
-        blocks: &[Stat],
+        blocks: &[Exp],
     ) -> Result<(), CodegenError> {
         let params = self.function_args(args)?;
         let arg_ids: Vec<String> = params.iter().map(|(_, id)| id.clone()).collect();
@@ -311,38 +311,38 @@ impl ZigCodegen {
         Ok(())
     }
 
-    fn codegen_stat(&mut self, stat: &Stat) -> Result<(), CodegenError> {
+    fn codegen_stat(&mut self, stat: &Exp) -> Result<(), CodegenError> {
         match stat {
-            Stat::Print(PrintStat { args, .. }) => {
+            Exp::Print(PrintStat { args, .. }) => {
                 let values = self.exprs(args)?;
                 self.emit_stat(
                     &format!("rt.printValues(&[_]rt.Value{{{}}});", values.join(", ")),
                     stat,
                 );
             }
-            Stat::Exit(_) => {
+            Exp::Exit(_) => {
                 self.emit_stat("rt.exit(0);", stat);
             }
-            Stat::Pass(_) => {
+            Exp::Pass(_) => {
                 self.emit_stat("_ = {};", stat);
             }
-            Stat::Break(_) => {
+            Exp::Break(_) => {
                 self.emit_stat("break;", stat);
             }
-            Stat::Continue(_) => {
+            Exp::Continue(_) => {
                 self.emit_stat("continue;", stat);
             }
-            Stat::Assign(AssignStat {
+            Exp::AssignStat(AssignStat {
                 var_list, exp_list, ..
             })
-            | Stat::AssignBlock(AssignBlockStat {
+            | Exp::AssignBlock(AssignBlockStat {
                 var_list, exp_list, ..
             }) => {
                 for (var, exp) in var_list.iter().zip(exp_list.iter()) {
                     self.codegen_assign(var, exp, stat)?;
                 }
             }
-            Stat::If(IfStat {
+            Exp::If(IfStat {
                 if_exp,
                 if_block,
                 elif_exps,
@@ -355,34 +355,31 @@ impl ZigCodegen {
                 self.codegen_block(if_block)?;
                 for (elif_exp, elif_block) in elif_exps.iter().zip(elif_blocks.iter()) {
                     let cond = self.expr(elif_exp)?;
-                    self.emit_line(
-                        &format!("}} else if (rt.truthy({})) {{", cond),
-                        stat_span(stat),
-                    );
+                    self.emit_line(&format!("}} else if (rt.truthy({})) {{", cond), stat.pos());
                     self.codegen_block(elif_block)?;
                 }
                 if !else_blocks.is_empty() {
-                    self.emit_line("} else {", stat_span(stat));
+                    self.emit_line("} else {", stat.pos());
                     self.codegen_block(&else_blocks[0])?;
                 }
-                self.emit_line("}", stat_span(stat));
+                self.emit_line("}", stat.pos());
             }
-            Stat::While(WhileStat {
+            Exp::While(WhileStat {
                 cond_exp, blocks, ..
             }) => {
                 let cond = self.expr(cond_exp)?;
                 self.emit_stat(&format!("while (rt.truthy({})) {{", cond), stat);
                 self.codegen_block(blocks)?;
-                self.emit_line("}", stat_span(stat));
+                self.emit_line("}", stat.pos());
             }
-            Stat::For(ForStat {
+            Exp::For(ForStat {
                 var,
                 from_exp,
                 to_exp,
                 blocks,
                 ..
             }) => {
-                let var_id = match var {
+                let var_id = match &**var {
                     Exp::Id(IdExp { name, .. }) => self.ident(name),
                     _ => {
                         return Err(CodegenError::Unsupported(
@@ -408,7 +405,7 @@ impl ZigCodegen {
                 self.tab = saved_tab;
                 self.emit_line("}", None);
             }
-            Stat::ForEach(ForEachStat {
+            Exp::ForEach(ForEachStat {
                 id_list,
                 exp_list,
                 blocks,
@@ -453,12 +450,12 @@ impl ZigCodegen {
                 self.tab = saved_tab;
                 self.emit_line("}", None);
             }
-            Stat::FunctionDef(_) => {
+            Exp::FunctionDef(_) => {
                 return Err(CodegenError::Unsupported(
                     "nested function definitions are not supported by the Zig backend".to_string(),
                 ));
             }
-            Stat::Return(ReturnStat { exps, .. }) => {
+            Exp::Return(ReturnStat { exps, .. }) => {
                 if self.function_depth == 0 {
                     return Err(CodegenError::Unsupported(
                         "`return` outside a function is not supported by the Zig backend"
@@ -477,17 +474,10 @@ impl ZigCodegen {
                     }
                 }
             }
-            Stat::Call(CallStat { exp, .. }) => {
-                let value = self.expr(exp)?;
-                self.emit_stat(&format!("_ = {};", value), stat);
+            Exp::Assign(AssignExp { exp1, exp2, .. }) => {
+                self.codegen_assign(exp1.as_ref(), exp2.as_ref(), stat)?;
             }
-            Stat::FuncCall(FuncCallStat {
-                func_name, args, ..
-            }) => {
-                let call = self.call_expr(func_name, args)?;
-                self.emit_stat(&format!("_ = {};", call), stat);
-            }
-            Stat::Type(TypeStat { exps, .. }) => {
+            Exp::Type(TypeStat { exps, .. }) => {
                 if let Some(exp) = exps.first() {
                     let value = self.expr(exp)?;
                     self.emit_stat(
@@ -499,13 +489,13 @@ impl ZigCodegen {
                     );
                 }
             }
-            Stat::ClassDef(ClassDefStat {
+            Exp::ClassDef(ClassDefStat {
                 class_name: name_exp,
                 class_extend,
                 class_blocks,
                 ..
             }) => {
-                let name = match name_exp {
+                let name = match &**name_exp {
                     Exp::Id(IdExp { name, .. }) => name.clone(),
                     _ => {
                         return Err(CodegenError::Unsupported(
@@ -540,12 +530,12 @@ impl ZigCodegen {
                 );
                 self.emit_line(
                     &format!("rt.envSet({}, {});", zig_escape_string(&name), class_var),
-                    stat_span(stat),
+                    stat.pos(),
                 );
 
                 for block in class_blocks {
                     match block {
-                        Stat::AttrDef(AttrDefStat { attrs_list, .. }) => {
+                        Exp::AttrDef(AttrDefStat { attrs_list, .. }) => {
                             for attr in attrs_list {
                                 let attr = attr_def_name(attr)?;
                                 self.emit_line(
@@ -554,11 +544,11 @@ impl ZigCodegen {
                                         class_var,
                                         zig_escape_string(&attr)
                                     ),
-                                    stat_span(stat),
+                                    stat.pos(),
                                 );
                             }
                         }
-                        Stat::MethodDef(method) => {
+                        Exp::MethodDef(method) => {
                             let method_name = method_name(method)?;
                             let key = format!("{}::{}", name, method_name);
                             let zig_name = self.methods.get(&key).cloned().ok_or_else(|| {
@@ -574,31 +564,29 @@ impl ZigCodegen {
                                     zig_escape_string(&method_name),
                                     zig_name
                                 ),
-                                stat_span(stat),
+                                stat.pos(),
                             );
                         }
-                        Stat::Pass(_) => {}
+                        Exp::Pass(_) => {}
                         other => {
                             return Err(CodegenError::Unsupported(format!(
-                                "class body statement is not supported by the Zig backend yet: {}",
-                                stat_kind(other)
+                                "class body expression is not supported by the Zig backend yet: {}",
+                                exp_kind(other)
                             )));
                         }
                     }
                 }
             }
-            Stat::MacroDef(_) => {}
-            other => {
-                return Err(CodegenError::Unsupported(format!(
-                    "statement is not supported by the Zig backend yet: {}",
-                    stat_kind(other)
-                )));
+            Exp::MacroDef(_) => {}
+            _ => {
+                let value = self.expr(stat)?;
+                self.emit_stat(&format!("_ = {};", value), stat);
             }
         }
         Ok(())
     }
 
-    fn codegen_assign(&mut self, var: &Exp, exp: &Exp, stat: &Stat) -> Result<(), CodegenError> {
+    fn codegen_assign(&mut self, var: &Exp, exp: &Exp, stat: &Exp) -> Result<(), CodegenError> {
         let value = self.expr(exp)?;
         match var {
             Exp::Id(IdExp { name, .. }) => {
@@ -607,7 +595,7 @@ impl ZigCodegen {
                 if self.function_depth == 0 {
                     self.emit_line(
                         &format!("rt.envSet({}, {});", zig_escape_string(name), id),
-                        stat_span(stat),
+                        stat.pos(),
                     );
                 }
             }
@@ -652,7 +640,7 @@ impl ZigCodegen {
         Ok(())
     }
 
-    fn codegen_block(&mut self, blocks: &[Stat]) -> Result<(), CodegenError> {
+    fn codegen_block(&mut self, blocks: &[Exp]) -> Result<(), CodegenError> {
         let saved = self.tab.clone();
         self.tab.push_str("    ");
         for stat in blocks {
@@ -965,11 +953,13 @@ impl ZigCodegen {
             Exp::AttrAccess(_) => Err(CodegenError::Unsupported(
                 "attribute access suffix is not supported by the Zig backend".to_string(),
             )),
-            Exp::MetaId(_) | Exp::PatRep(_) | Exp::BlockRep(_) | Exp::StatExpansion(_) => {
-                Err(CodegenError::Unsupported(
-                    "macro-related expression node is not supported by the Zig backend".to_string(),
-                ))
-            }
+            Exp::MetaId(_) | Exp::PatRep(_) | Exp::BlockRep(_) => Err(CodegenError::Unsupported(
+                "macro-related expression node is not supported by the Zig backend".to_string(),
+            )),
+            _ => Err(CodegenError::Unsupported(format!(
+                "expression form cannot be used as a value in the Zig backend yet: {}",
+                exp_kind(exp)
+            ))),
         }
     }
 }
@@ -1029,7 +1019,7 @@ fn zig_string_literal(raw: &str) -> Result<String, CodegenError> {
 
 /// Collect every identifier assigned in a block.  The Zig backend hoists these
 /// declarations so values remain visible across nested `if`/loop bodies.
-fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
+fn collect_assigned(stats: &[Exp], out: &mut Vec<String>) {
     fn add(name: &str, out: &mut Vec<String>) {
         if !out.iter().any(|existing| existing == name) {
             out.push(name.to_string());
@@ -1038,10 +1028,10 @@ fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
 
     for stat in stats {
         match stat {
-            Stat::Assign(AssignStat {
+            Exp::AssignStat(AssignStat {
                 var_list, exp_list, ..
             })
-            | Stat::AssignBlock(AssignBlockStat {
+            | Exp::AssignBlock(AssignBlockStat {
                 var_list, exp_list, ..
             }) => {
                 for var in var_list {
@@ -1053,7 +1043,7 @@ fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
                     collect_expr_assigned(exp, out);
                 }
             }
-            Stat::If(IfStat {
+            Exp::If(IfStat {
                 if_exp,
                 if_block,
                 elif_exps,
@@ -1073,27 +1063,27 @@ fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
                     collect_assigned(block, out);
                 }
             }
-            Stat::While(WhileStat {
+            Exp::While(WhileStat {
                 cond_exp, blocks, ..
             }) => {
                 collect_expr_assigned(cond_exp, out);
                 collect_assigned(blocks, out);
             }
-            Stat::For(ForStat {
+            Exp::For(ForStat {
                 var,
                 from_exp,
                 to_exp,
                 blocks,
                 ..
             }) => {
-                if let Exp::Id(IdExp { name, .. }) = var {
+                if let Exp::Id(IdExp { name, .. }) = &**var {
                     add(name, out);
                 }
                 collect_expr_assigned(from_exp, out);
                 collect_expr_assigned(to_exp, out);
                 collect_assigned(blocks, out);
             }
-            Stat::ForEach(ForEachStat {
+            Exp::ForEach(ForEachStat {
                 id_list,
                 exp_list,
                 blocks,
@@ -1109,16 +1099,13 @@ fn collect_assigned(stats: &[Stat], out: &mut Vec<String>) {
                 }
                 collect_assigned(blocks, out);
             }
-            Stat::Print(PrintStat { args, .. }) => {
+            Exp::Print(PrintStat { args, .. }) => {
                 for exp in args {
                     collect_expr_assigned(exp, out);
                 }
             }
-            Stat::Call(CallStat { exp, .. }) => collect_expr_assigned(exp, out),
-            Stat::FuncCall(FuncCallStat { args, .. }) => {
-                collect_call_args(args, out);
-            }
-            Stat::Return(ReturnStat { exps, .. }) => {
+            Exp::FuncCall(_) | Exp::Assign(_) => collect_expr_assigned(stat, out),
+            Exp::Return(ReturnStat { exps, .. }) => {
                 for exp in exps {
                     collect_expr_assigned(exp, out);
                 }
@@ -1210,7 +1197,7 @@ fn collect_call_args(args: &[Exp], out: &mut Vec<String>) {
 }
 
 fn class_name(class: &ClassDefStat) -> Result<String, CodegenError> {
-    match &class.class_name {
+    match &*class.class_name {
         Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
         _ => Err(CodegenError::Unsupported(
             "class name must be an identifier".to_string(),
@@ -1219,7 +1206,7 @@ fn class_name(class: &ClassDefStat) -> Result<String, CodegenError> {
 }
 
 fn method_name(method: &MethodDefStat) -> Result<String, CodegenError> {
-    match &method.name_exp {
+    match &*method.name_exp {
         Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
         _ => Err(CodegenError::Unsupported(
             "method name must be an identifier".to_string(),
@@ -1242,75 +1229,39 @@ fn attr_def_name(attr: &Exp) -> Result<String, CodegenError> {
     }
 }
 
-fn stat_span(stat: &Stat) -> Option<&Span> {
-    match stat {
-        Stat::FuncCall(s) => s.pos.as_ref(),
-        Stat::If(s) => s.pos.as_ref(),
-        Stat::Print(s) => s.pos.as_ref(),
-        Stat::Pass(s) => s.pos.as_ref(),
-        Stat::Assign(s) => s.pos.as_ref(),
-        Stat::AssignBlock(s) => s.pos.as_ref(),
-        Stat::For(s) => s.pos.as_ref(),
-        Stat::ForEach(s) => s.pos.as_ref(),
-        Stat::While(s) => s.pos.as_ref(),
-        Stat::FunctionDef(s) => s.pos.as_ref(),
-        Stat::FuncTypeDef(s) => s.pos.as_ref(),
-        Stat::MethodDef(s) => s.pos.as_ref(),
-        Stat::AttrDef(s) => s.pos.as_ref(),
-        Stat::ClassDef(s) => s.pos.as_ref(),
-        Stat::Import(s) => s.pos.as_ref(),
-        Stat::Raise(s) => s.pos.as_ref(),
-        Stat::Try(s) => s.pos.as_ref(),
-        Stat::Global(s) => s.pos.as_ref(),
-        Stat::Break(s) => s.pos.as_ref(),
-        Stat::Continue(s) => s.pos.as_ref(),
-        Stat::Type(s) => s.pos.as_ref(),
-        Stat::Assert(s) => s.pos.as_ref(),
-        Stat::Return(s) => s.pos.as_ref(),
-        Stat::Del(s) => s.pos.as_ref(),
-        Stat::Cmd(s) => s.pos.as_ref(),
-        Stat::MethodCall(s) => s.pos.as_ref(),
-        Stat::Call(s) => s.pos.as_ref(),
-        Stat::Match(s) => s.pos.as_ref(),
-        Stat::Extend(s) => s.pos.as_ref(),
-        Stat::Exit(s) => s.pos.as_ref(),
-        Stat::MacroDef(s) => s.pos.as_ref(),
-    }
-}
-
-fn stat_kind(stat: &Stat) -> &'static str {
-    match stat {
-        Stat::FuncCall(_) => "function call",
-        Stat::If(_) => "if",
-        Stat::Print(_) => "print",
-        Stat::Pass(_) => "pass",
-        Stat::Assign(_) => "assign",
-        Stat::AssignBlock(_) => "assign block",
-        Stat::For(_) => "for",
-        Stat::ForEach(_) => "for-each",
-        Stat::While(_) => "while",
-        Stat::FunctionDef(_) => "function definition",
-        Stat::FuncTypeDef(_) => "function type definition",
-        Stat::MethodDef(_) => "method definition",
-        Stat::AttrDef(_) => "attribute definition",
-        Stat::ClassDef(_) => "class definition",
-        Stat::Import(_) => "import",
-        Stat::Raise(_) => "raise",
-        Stat::Try(_) => "try",
-        Stat::Global(_) => "global",
-        Stat::Break(_) => "break",
-        Stat::Continue(_) => "continue",
-        Stat::Type(_) => "type",
-        Stat::Assert(_) => "assert",
-        Stat::Return(_) => "return",
-        Stat::Del(_) => "del",
-        Stat::Cmd(_) => "shell command",
-        Stat::MethodCall(_) => "method call",
-        Stat::Call(_) => "expression statement",
-        Stat::Match(_) => "match",
-        Stat::Extend(_) => "native extension",
-        Stat::Exit(_) => "exit",
-        Stat::MacroDef(_) => "macro definition",
+fn exp_kind(exp: &Exp) -> &'static str {
+    match exp {
+        Exp::FuncCall(_) => "function call",
+        Exp::If(_) => "if",
+        Exp::Print(_) => "print",
+        Exp::Pass(_) => "pass",
+        Exp::Assign(_) => "assignment expression",
+        Exp::AssignStat(_) => "assign",
+        Exp::AssignBlock(_) => "assign block",
+        Exp::For(_) => "for",
+        Exp::ForEach(_) => "for-each",
+        Exp::While(_) => "while",
+        Exp::FunctionDef(_) => "function definition",
+        Exp::FuncTypeDef(_) => "function type definition",
+        Exp::MethodDef(_) => "method definition",
+        Exp::AttrDef(_) => "attribute definition",
+        Exp::ClassDef(_) => "class definition",
+        Exp::Import(_) => "import",
+        Exp::Raise(_) => "raise",
+        Exp::Try(_) => "try",
+        Exp::Global(_) => "global",
+        Exp::Break(_) => "break",
+        Exp::Continue(_) => "continue",
+        Exp::Type(_) => "type",
+        Exp::Assert(_) => "assert",
+        Exp::Return(_) => "return",
+        Exp::Del(_) => "del",
+        Exp::Cmd(_) => "shell command",
+        Exp::MethodCall(_) => "method call",
+        Exp::Match(_) => "match",
+        Exp::Exit(_) => "exit",
+        Exp::MacroDef(_) => "macro definition",
+        _ => "expression",
     }
 }
 
