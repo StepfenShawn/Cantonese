@@ -1,4 +1,4 @@
-//! Module loading for the Zig backend.
+//! Module loading for Cantonese backends.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

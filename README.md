@@ -34,7 +34,7 @@ pip install Cantonese
 &emsp;&emsp;<a href="#12">面向對象編程</a>  
 &emsp;&emsp;<a href="#13">棧嘅使用</a>  
 &emsp;&emsp;<a href="#14">袋仔的法寶: 用`Macro`定义自己嘅语法</a>  
-&emsp;&emsp;<a href="#15">更多例子</a>  
+<a href="#15">更多例子</a>  
 &emsp;&emsp;<a href="#16">睇下時間</a>  
 &emsp;&emsp;<a href="#17">暫停</a>  
 &emsp;&emsp;<a href="#18">嚟個隨機數</a>  
@@ -43,8 +43,8 @@ pip install Cantonese
 &emsp;&emsp;<a href="#21">海龜畫圖</a>  
 &emsp;&emsp;<a href="#22">迷宮遊戲仔</a>  
 &emsp;&emsp;<a href="#23">各種排序同查找算法</a>  
-&emsp;&emsp;<a href="#24">寫個網頁嚟睇下？</a>
-&emsp;&emsp;<a href="#25">用粵語開發一隻 App</a>
+&emsp;&emsp;<a href="#24">寫個網頁嚟睇下？</a>  
+&emsp;&emsp;<a href="#25">用粵語開發一隻 App</a>  
 &emsp;&emsp;<a href="#26">數據庫編程都得???(開發緊)</a>  
 <a href="#25">點樣運行?</a>  
 <a href="#26">TODOs</a>  
