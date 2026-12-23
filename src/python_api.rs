@@ -45,7 +45,7 @@ fn error_to_diagnostic(err: &CodegenError) -> Diagnostic {
                 notes: vec![],
             },
         },
-        CodegenError::Unsupported(msg) => Diagnostic {
+        CodegenError::Unsupported(msg) | CodegenError::TypeError(msg) => Diagnostic {
             severity: Severity::Error,
             message: msg.clone(),
             file: "<stdin>".into(),

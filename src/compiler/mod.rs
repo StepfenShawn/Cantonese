@@ -11,6 +11,8 @@ pub enum CodegenError {
     Parse(#[from] ParseError),
     #[error("lex error: {0}")]
     Lex(#[from] LexError),
+    #[error("type checker error")]
+    TypeError(String),
 }
 
 pub type LineMap = HashMap<usize, Vec<usize>>;

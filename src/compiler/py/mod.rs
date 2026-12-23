@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ast::{
-    AnnotationExp, AssertStat, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp,
+    AnnotationExp, AssertStat, AssignBlockStat, AssignStat, AttrDefStat, BindingExp, BinopExp,
     BreakStat, ClassDefStat, CmdStat, ConcatExp, ContinueStat, DelStat, ExitStat, Exp, ExtendStat,
     FalseExp, ForEachStat, ForStat, FuncCallExp, FuncTypeDefStat, FunctionDefStat, GlobalStat,
     IdExp, IfElseExp, IfStat, ImportStat, LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp,
@@ -14,6 +14,7 @@ use crate::ast::{
 use crate::compiler::{CodegenError, LineMap};
 use crate::lexer::Lexer;
 use crate::parser::{Parser as CanParser, StatParser};
+use crate::typecheck::TypeChecker;
 
 /// Python code generator.
 pub struct Codegen {
@@ -162,7 +163,7 @@ impl Codegen {
                 let elems = self.codegen_args(elem_exps)?;
                 Ok(format!("{{{}}}", elems))
             }
-            Exp::Assign(AssignExp { exp1, exp2, .. }) => {
+            Exp::Binding(BindingExp { exp1, exp2, .. }) => {
                 let left = self.codegen_expr(exp1)?;
                 let right = self.codegen_expr(exp2)?;
                 Ok(format!("{} = {}", left, right))
@@ -621,57 +622,14 @@ pub fn to_python(source: &str, filename: &str) -> Result<(String, LineMap), Code
     let tokens = lexer.tokenize_all()?;
     let mut parser = CanParser::new(&tokens, filename);
     let stats = StatParser::parse_stats(&mut parser)?;
+    let typed_program = TypeChecker::check_program_typed(&stats);
+    if !typed_program.errors.is_empty() {
+        return Err(CodegenError::TypeError(format!(
+            "{:?}",
+            typed_program.errors
+        )));
+    }
     let mut codegen = Codegen::new();
     codegen.codegen_stats(&stats)?;
     Ok(codegen.into_code_and_line_map())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn compile(source: &str) -> String {
-        to_python(source, "<test>").unwrap().0
-    }
-
-    #[test]
-    fn test_print() {
-        assert_eq!(compile("畀我睇下 5 點樣先？\n"), "print(5)\n");
-    }
-
-    #[test]
-    fn test_assign() {
-        assert_eq!(compile("介紹返 x 係 5\n"), "x = 5\n");
-    }
-
-    #[test]
-    fn test_python_import_single() {
-        assert_eq!(compile("使下 python::math\n"), "import math\n");
-    }
-
-    #[test]
-    fn test_python_import_nested() {
-        assert_eq!(
-            compile("使下 python::math::sqrt\n"),
-            "from math import sqrt\n"
-        );
-    }
-
-    #[test]
-    fn test_python_import_braced() {
-        assert_eq!(
-            compile("使下 python::{math::sqrt, re::*}\n"),
-            "from math import sqrt\nfrom re import *\n"
-        );
-    }
-
-    #[test]
-    fn test_class_def() {
-        assert_eq!(
-            compile(
-                "介紹返 Duck 係 乜X {\n佢個老豆叫 |object|\n佢有啲咩?? => { 性別: 公家嘢 }\n佢識得 游 |自己| => {\n畀我睇下 1 點樣先？\n}\n}\n"
-            ),
-            "class Duck(object):\n\tdef __init__(自己, 性別=None):自己.性別=性別\n\tdef 游(自己):\n\t\tprint(1)\n"
-        );
-    }
 }

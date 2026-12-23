@@ -4,23 +4,20 @@ mod utils;
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{
-    AnnotationExp, AssignBlockStat, AssignExp, AssignStat, AttrDefStat, BinopExp, ClassDefStat,
-    ConcatExp, Exp, FalseExp, ForEachStat, ForStat, FuncCallExp, FunctionDefStat, IdExp, IfElseExp,
-    IfStat, ListAccessExp, ListExp, MapExp, MappingExp, MethodDefStat, NamesExp, NullExp,
-    NumeralExp, ObjectAccessExp, ParensExp, PrintStat, ReturnStat, StringExp, TrueExp, TypeStat,
-    UnopExp, WhileStat,
+    AnnotationExp, AssignBlockStat, AssignStat, BindingExp, BinopExp, ConcatExp, Exp, FalseExp,
+    ForStat, FuncCallExp, IdExp, IfElseExp, IfStat, ListAccessExp, ListExp, MapExp, MappingExp,
+    NullExp, NumeralExp, ObjectAccessExp, ParensExp, PrintStat, StringExp, TrueExp, UnopExp,
+    WhileStat,
 };
 use crate::lexer::Lexer;
 use crate::lexer::span::Span;
 use crate::parser::{Parser as CanParser, StatParser};
+use crate::typecheck::{Type, TypeChecker, TypedProgram};
 
 use super::{CodegenError, LineMap};
 use utils::zig_escape_string;
 
-pub const RUNTIME_DIR: include_dir::Dir<'static> =
-    include_dir::include_dir!("$CARGO_MANIFEST_DIR/runtime");
-
-/// Zig code generator.
+/// Static Zig code generator.
 pub struct ZigCodegen {
     tab: String,
     line: usize,
@@ -28,24 +25,12 @@ pub struct ZigCodegen {
     line_mmap: LineMap,
     id_map: HashMap<String, String>,
     next_id: usize,
-    functions: HashMap<String, String>,
-    classes: HashMap<String, String>,
-    methods: HashMap<String, String>,
-    function_depth: usize,
-    temp_id: usize,
-    /// Names that resolve to Zig locals in the callable currently being generated.  
-    /// Anything else is looked up in the runtime environment.
+    typed: TypedProgram,
     locals: HashSet<String>,
 }
 
-impl Default for ZigCodegen {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ZigCodegen {
-    pub fn new() -> Self {
+    pub fn new(typed: TypedProgram) -> Self {
         Self {
             tab: String::new(),
             line: 1,
@@ -53,11 +38,7 @@ impl ZigCodegen {
             line_mmap: HashMap::new(),
             id_map: HashMap::new(),
             next_id: 0,
-            functions: HashMap::new(),
-            classes: HashMap::new(),
-            methods: HashMap::new(),
-            function_depth: 0,
-            temp_id: 0,
+            typed,
             locals: HashSet::new(),
         }
     }
@@ -74,12 +55,6 @@ impl ZigCodegen {
         let id = format!("v{}", self.next_id);
         self.next_id += 1;
         self.id_map.insert(name.to_string(), id.clone());
-        id
-    }
-
-    fn fresh_temp(&mut self, prefix: &str) -> String {
-        let id = format!("__{}_{}", prefix, self.temp_id);
-        self.temp_id += 1;
         id
     }
 
@@ -109,229 +84,88 @@ impl ZigCodegen {
         self.emit_line(text, stat.pos());
     }
 
+    fn type_of(&self, exp: &Exp) -> Type {
+        self.typed.type_of(exp).cloned().unwrap_or(Type::Any)
+    }
+
+    fn zig_type(&self, ty: &Type) -> Result<String, CodegenError> {
+        match ty {
+            Type::Int => Ok("i64".to_string()),
+            Type::Float => Ok("f64".to_string()),
+            Type::Bool => Ok("bool".to_string()),
+            Type::String => Ok("[]const u8".to_string()),
+            Type::Void => Ok("void".to_string()),
+            Type::List(inner) => Ok(format!("[]const {}", self.zig_type(inner)?)),
+            Type::Ref(inner) | Type::Ptr(inner) => Ok(format!("*{}", self.zig_type(inner)?)),
+            other => Err(CodegenError::Unsupported(format!(
+                "type `{other:?}` is not supported by the static Zig backend yet"
+            ))),
+        }
+    }
+
+    fn default_value(&self, ty: &Type) -> Result<&'static str, CodegenError> {
+        match ty {
+            Type::Int => Ok("0"),
+            Type::Float => Ok("0.0"),
+            Type::Bool => Ok("false"),
+            Type::String => Ok("\"\""),
+            Type::List(_) | Type::Ref(_) | Type::Ptr(_) => Ok("undefined"),
+            other => Err(CodegenError::Unsupported(format!(
+                "cannot create a default value for type `{other:?}`"
+            ))),
+        }
+    }
+
     /// Generate a complete Zig translation unit.
     pub fn codegen_program(&mut self, stats: &[Exp]) -> Result<String, CodegenError> {
-        let mut functions: Vec<&FunctionDefStat> = Vec::new();
-        for stat in stats {
-            if let Exp::FunctionDef(function) = stat {
-                let name = match &*function.name_exp {
-                    Exp::Id(IdExp { name, .. }) => name.clone(),
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "function name must be an identifier".to_string(),
-                        ));
-                    }
-                };
-                let id = self.ident(&name);
-                let zig_name = format!("cantonese_fn_{}", id);
-                self.functions.insert(name, zig_name);
-                functions.push(function);
-            }
-        }
-
-        let mut classes: Vec<&ClassDefStat> = Vec::new();
-        let mut method_definitions: Vec<(String, &MethodDefStat)> = Vec::new();
-        for stat in stats {
-            if let Exp::ClassDef(class) = stat {
-                let class_name = class_name(class)?;
-                let class_id = self.ident(&class_name);
-                self.classes.insert(class_name.clone(), class_id.clone());
-                classes.push(class);
-
-                for block in &class.class_blocks {
-                    if let Exp::MethodDef(method) = block {
-                        let method_name = method_name(method)?;
-                        let key = format!("{}::{}", class_name, method_name);
-                        let zig_name = format!("cantonese_method_{}", self.fresh_temp("method"));
-                        self.methods.insert(key, zig_name.clone());
-                        method_definitions.push((zig_name, method));
-                    }
-                }
-            }
-        }
+        let vars = collect_var_types(stats, &self.typed);
 
         self.push_raw("// Generated by the Cantonese Zig backend.\n");
-        self.push_raw("const rt = @import(\"runtime.zig\");\n\n");
-
-        for class in &classes {
-            let name = class_name(class)?;
-            let id = self.classes.get(&name).unwrap();
-            self.push_raw(&format!("var {}: rt.Value = .{{ .nil = {{}} }};\n", id));
-        }
-        if !classes.is_empty() {
-            self.push_raw("\n");
-        }
-
-        for function in &functions {
-            self.codegen_function(function)?;
-            self.push_raw("\n");
-        }
-
-        for (zig_name, method) in &method_definitions {
-            self.codegen_callable(zig_name, &method.args, &method.class_blocks)?;
-            self.push_raw("\n");
-        }
+        self.push_raw("const std = @import(\"std\");\n\n");
+        self.push_raw("fn __cantonese_print(comptime fmt: []const u8, args: anytype) void {\n");
+        self.push_raw("    const io = std.Io.Threaded.global_single_threaded.io();\n");
+        self.push_raw("    var buffer: [4096]u8 = undefined;\n");
+        self.push_raw("    var file_writer = std.Io.File.stdout().writerStreaming(io, &buffer);\n");
+        self.push_raw("    file_writer.interface.print(fmt, args) catch {};\n");
+        self.push_raw("    file_writer.flush() catch {};\n");
+        self.push_raw("}\n\n");
+        self.push_raw("fn __cantonese_concat(parts: []const []const u8) []const u8 {\n");
+        self.push_raw(
+            "    return std.mem.concat(std.heap.page_allocator, u8, parts) catch unreachable;\n",
+        );
+        self.push_raw("}\n\n");
 
         self.push_raw("pub fn main() void {\n");
         let saved_tab = self.tab.clone();
         self.tab = "    ".to_string();
-
-        let body: Vec<Exp> = stats
-            .iter()
-            .filter(|stat| !matches!(stat, Exp::FunctionDef(_)))
-            .cloned()
-            .collect();
-        let mut vars = Vec::new();
-        collect_assigned(&body, &mut vars);
         let saved_locals = std::mem::take(&mut self.locals);
-        self.locals.extend(vars.iter().cloned());
-        for var in vars {
-            let id = self.ident(&var);
-            self.emit_line(&format!("var {}: rt.Value = rt.nilValue();", id), None);
-            self.emit_line(&format!("rt.keep({});", id), None);
+
+        for (name, ty) in &vars {
+            let id = self.ident(name);
+            let zig_ty = self.zig_type(ty)?;
+            let default = self.default_value(ty)?;
+            self.emit_line(&format!("var {id}: {zig_ty} = {default};"), None);
+            self.emit_line(&format!("_ = &{id};"), None);
+            self.locals.insert(name.clone());
         }
-        for stat in &body {
+
+        for stat in stats {
             self.codegen_stat(stat)?;
         }
-        self.locals = saved_locals;
 
+        self.locals = saved_locals;
         self.tab = saved_tab;
         self.push_raw("}\n");
         Ok(self.code.clone())
     }
 
-    fn function_zig_name(&self, function: &FunctionDefStat) -> Result<String, CodegenError> {
-        match &*function.name_exp {
-            Exp::Id(IdExp { name, .. }) => {
-                self.functions.get(name).cloned().ok_or_else(|| {
-                    CodegenError::Unsupported(format!("unknown function `{}`", name))
-                })
-            }
-            _ => Err(CodegenError::Unsupported(
-                "function name must be an identifier".to_string(),
-            )),
-        }
-    }
-
-    fn function_args(&mut self, args: &[Exp]) -> Result<Vec<(String, String)>, CodegenError> {
-        let mut params = Vec::new();
-        for arg in args {
-            let name = match arg {
-                Exp::Id(IdExp { name, .. }) => name.clone(),
-                Exp::Annotation(annotation) => match annotation.exp.as_ref() {
-                    Exp::Id(IdExp { name, .. }) => name.clone(),
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "function parameter must be an identifier".to_string(),
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(CodegenError::Unsupported(
-                        "function parameter must be an identifier".to_string(),
-                    ));
-                }
-            };
-            let id = self.ident(&name);
-            params.push((name, id));
-        }
-        Ok(params)
-    }
-
-    fn codegen_function(&mut self, function: &FunctionDefStat) -> Result<(), CodegenError> {
-        let zig_name = self.function_zig_name(function)?;
-        self.codegen_callable(&zig_name, &function.args, &function.blocks)
-    }
-
-    fn codegen_callable(
-        &mut self,
-        zig_name: &str,
-        args: &[Exp],
-        blocks: &[Exp],
-    ) -> Result<(), CodegenError> {
-        let params = self.function_args(args)?;
-        let arg_ids: Vec<String> = params.iter().map(|(_, id)| id.clone()).collect();
-
-        let mut vars = Vec::new();
-        collect_assigned(blocks, &mut vars);
-        let assigned_ids: Vec<String> = vars.iter().map(|var| self.ident(var)).collect();
-
-        let saved_locals = std::mem::take(&mut self.locals);
-        self.locals
-            .extend(params.iter().map(|(name, _)| name.clone()));
-        self.locals.extend(vars.iter().cloned());
-
-        self.push_raw(&format!("fn {}(args: rt.Args) rt.Value {{\n", zig_name));
-        let saved_tab = self.tab.clone();
-        self.tab = "    ".to_string();
-
-        if params.is_empty() {
-            self.emit_line("_ = args;", None);
-        }
-        for (index, (name, id)) in params.iter().enumerate() {
-            let keyword = if assigned_ids.contains(id) {
-                "var"
-            } else {
-                "const"
-            };
-            self.emit_line(
-                &format!(
-                    "{} {}: rt.Value = rt.arg(args, {}, {});",
-                    keyword,
-                    id,
-                    zig_escape_string(name),
-                    index
-                ),
-                None,
-            );
-            self.emit_line(&format!("rt.keep({});", id), None);
-        }
-        for var in vars {
-            let id = self.ident(&var);
-            if !arg_ids.contains(&id) {
-                self.emit_line(&format!("var {}: rt.Value = rt.nilValue();", id), None);
-                self.emit_line(&format!("rt.keep({});", id), None);
-            }
-        }
-
-        self.emit_line("{", None);
-        self.tab.push_str("    ");
-        self.function_depth += 1;
-        for stat in blocks {
-            self.codegen_stat(stat)?;
-        }
-        self.function_depth -= 1;
-        self.tab = "    ".to_string();
-
-        self.emit_line("}", None);
-        self.emit_line("return rt.nilValue();", None);
-        self.tab = saved_tab;
-        self.locals = saved_locals;
-        self.push_raw("}\n");
-        Ok(())
-    }
-
     fn codegen_stat(&mut self, stat: &Exp) -> Result<(), CodegenError> {
         match stat {
-            Exp::Print(PrintStat { args, .. }) => {
-                let values = self.exprs(args)?;
-                self.emit_stat(
-                    &format!("rt.printValues(&[_]rt.Value{{{}}});", values.join(", ")),
-                    stat,
-                );
-            }
-            Exp::Exit(_) => {
-                self.emit_stat("rt.exit(0);", stat);
-            }
-            Exp::Pass(_) => {
-                self.emit_stat("_ = {};", stat);
-            }
-            Exp::Break(_) => {
-                self.emit_stat("break;", stat);
-            }
-            Exp::Continue(_) => {
-                self.emit_stat("continue;", stat);
-            }
+            Exp::Print(PrintStat { args, .. }) => self.codegen_print(args, stat)?,
+            Exp::Exit(_) => self.emit_stat("std.process.exit(0);", stat),
+            Exp::Pass(_) => {}
+            Exp::Break(_) => self.emit_stat("break;", stat),
+            Exp::Continue(_) => self.emit_stat("continue;", stat),
             Exp::AssignStat(AssignStat {
                 var_list, exp_list, ..
             })
@@ -342,6 +176,9 @@ impl ZigCodegen {
                     self.codegen_assign(var, exp, stat)?;
                 }
             }
+            Exp::Binding(BindingExp { exp1, exp2, .. }) => {
+                self.codegen_assign(exp1.as_ref(), exp2.as_ref(), stat)?;
+            }
             Exp::If(IfStat {
                 if_exp,
                 if_block,
@@ -351,16 +188,16 @@ impl ZigCodegen {
                 ..
             }) => {
                 let cond = self.expr(if_exp)?;
-                self.emit_stat(&format!("if (rt.truthy({})) {{", cond), stat);
+                self.emit_stat(&format!("if ({cond}) {{"), stat);
                 self.codegen_block(if_block)?;
                 for (elif_exp, elif_block) in elif_exps.iter().zip(elif_blocks.iter()) {
                     let cond = self.expr(elif_exp)?;
-                    self.emit_line(&format!("}} else if (rt.truthy({})) {{", cond), stat.pos());
+                    self.emit_line(&format!("}} else if ({cond}) {{"), stat.pos());
                     self.codegen_block(elif_block)?;
                 }
-                if !else_blocks.is_empty() {
+                if let Some(else_block) = else_blocks.first() {
                     self.emit_line("} else {", stat.pos());
-                    self.codegen_block(&else_blocks[0])?;
+                    self.codegen_block(else_block)?;
                 }
                 self.emit_line("}", stat.pos());
             }
@@ -368,7 +205,7 @@ impl ZigCodegen {
                 cond_exp, blocks, ..
             }) => {
                 let cond = self.expr(cond_exp)?;
-                self.emit_stat(&format!("while (rt.truthy({})) {{", cond), stat);
+                self.emit_stat(&format!("while ({cond}) {{"), stat);
                 self.codegen_block(blocks)?;
                 self.emit_line("}", stat.pos());
             }
@@ -379,264 +216,130 @@ impl ZigCodegen {
                 blocks,
                 ..
             }) => {
-                let var_id = match &**var {
-                    Exp::Id(IdExp { name, .. }) => self.ident(name),
+                let var_name = match &**var {
+                    Exp::Id(IdExp { name, .. }) => name.clone(),
                     _ => {
                         return Err(CodegenError::Unsupported(
                             "for-loop variable must be an identifier".to_string(),
                         ));
                     }
                 };
+                let var_id = self.ident(&var_name);
                 let from = self.expr(from_exp)?;
                 let to = self.expr(to_exp)?;
+
                 self.emit_stat("{", stat);
                 let saved_tab = self.tab.clone();
                 self.tab.push_str("    ");
-                self.emit_line(&format!("{} = {};", var_id, from), None);
+                self.emit_line(&format!("var {var_id}: i64 = {from};"), None);
                 self.emit_line(
-                    &format!(
-                        "while (rt.truthy(rt.lt({}, {}))) : ({} = rt.add({}, rt.integer(1))) {{",
-                        var_id, to, var_id, var_id
-                    ),
+                    &format!("while ({var_id} < {to}) : ({var_id} += 1) {{"),
                     None,
                 );
+                let inserted = self.locals.insert(var_name.clone());
                 self.codegen_block(blocks)?;
+                if inserted {
+                    self.locals.remove(&var_name);
+                }
                 self.emit_line("}", None);
                 self.tab = saved_tab;
                 self.emit_line("}", None);
-            }
-            Exp::ForEach(ForEachStat {
-                id_list,
-                exp_list,
-                blocks,
-                ..
-            }) => {
-                if id_list.len() != 1 || exp_list.len() != 1 {
-                    return Err(CodegenError::Unsupported(
-                        "only single-target for-each loops are supported by the Zig backend"
-                            .to_string(),
-                    ));
-                }
-                let id = match &id_list[0] {
-                    Exp::Id(IdExp { name, .. }) => self.ident(name),
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "for-each variable must be an identifier".to_string(),
-                        ));
-                    }
-                };
-                let iterable = self.expr(&exp_list[0])?;
-                let list = self.fresh_temp("list");
-                let index = self.fresh_temp("index");
-                self.emit_stat("{", stat);
-                let saved_tab = self.tab.clone();
-                self.tab.push_str("    ");
-                self.emit_line(
-                    &format!("const {} = rt.expectList({});", list, iterable),
-                    None,
-                );
-                self.emit_line(&format!("var {}: usize = 0;", index), None);
-                self.emit_line(
-                    &format!("while ({} < {}.len) : ({} += 1) {{", index, list, index),
-                    None,
-                );
-                self.tab.push_str("    ");
-                self.emit_line(&format!("{} = {}.items[{}];", id, list, index), None);
-                for block in blocks {
-                    self.codegen_stat(block)?;
-                }
-                self.tab = saved_tab.clone();
-                self.emit_line("}", None);
-                self.tab = saved_tab;
-                self.emit_line("}", None);
-            }
-            Exp::FunctionDef(_) => {
-                return Err(CodegenError::Unsupported(
-                    "nested function definitions are not supported by the Zig backend".to_string(),
-                ));
-            }
-            Exp::Return(ReturnStat { exps, .. }) => {
-                if self.function_depth == 0 {
-                    return Err(CodegenError::Unsupported(
-                        "`return` outside a function is not supported by the Zig backend"
-                            .to_string(),
-                    ));
-                }
-                match exps.len() {
-                    0 => self.emit_stat("return rt.nilValue();", stat),
-                    1 => {
-                        let value = self.expr(&exps[0])?;
-                        self.emit_stat(&format!("return {};", value), stat);
-                    }
-                    _ => {
-                        let value = self.make_list_expr(exps)?;
-                        self.emit_stat(&format!("return {};", value), stat);
-                    }
-                }
-            }
-            Exp::Assign(AssignExp { exp1, exp2, .. }) => {
-                self.codegen_assign(exp1.as_ref(), exp2.as_ref(), stat)?;
-            }
-            Exp::Type(TypeStat { exps, .. }) => {
-                if let Some(exp) = exps.first() {
-                    let value = self.expr(exp)?;
-                    self.emit_stat(
-                        &format!(
-                            "rt.printValues(&[_]rt.Value{{rt.string(rt.typeName({}))}});",
-                            value
-                        ),
-                        stat,
-                    );
-                }
-            }
-            Exp::ClassDef(ClassDefStat {
-                class_name: name_exp,
-                class_extend,
-                class_blocks,
-                ..
-            }) => {
-                let name = match &**name_exp {
-                    Exp::Id(IdExp { name, .. }) => name.clone(),
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "class name must be an identifier".to_string(),
-                        ));
-                    }
-                };
-                let class_var = match self.classes.get(&name) {
-                    Some(id) => id.clone(),
-                    None => self.ident(&name),
-                };
-                let parent = match class_extend.first() {
-                    Some(exp) => match exp {
-                        Exp::Id(IdExp { name, .. }) => self
-                            .classes
-                            .get(name)
-                            .cloned()
-                            .unwrap_or_else(|| "rt.nilValue()".to_string()),
-                        _ => self.expr(exp)?,
-                    },
-                    None => "rt.nilValue()".to_string(),
-                };
-
-                self.emit_stat(
-                    &format!(
-                        "{} = rt.classNew({}, {});",
-                        class_var,
-                        zig_string_literal(&format!("\"{}\"", name))?,
-                        parent
-                    ),
-                    stat,
-                );
-                self.emit_line(
-                    &format!("rt.envSet({}, {});", zig_escape_string(&name), class_var),
-                    stat.pos(),
-                );
-
-                for block in class_blocks {
-                    match block {
-                        Exp::AttrDef(AttrDefStat { attrs_list, .. }) => {
-                            for attr in attrs_list {
-                                let attr = attr_def_name(attr)?;
-                                self.emit_line(
-                                    &format!(
-                                        "rt.classAddAttr({}, {}, rt.nilValue());",
-                                        class_var,
-                                        zig_escape_string(&attr)
-                                    ),
-                                    stat.pos(),
-                                );
-                            }
-                        }
-                        Exp::MethodDef(method) => {
-                            let method_name = method_name(method)?;
-                            let key = format!("{}::{}", name, method_name);
-                            let zig_name = self.methods.get(&key).cloned().ok_or_else(|| {
-                                CodegenError::Unsupported(format!(
-                                    "unknown method `{}` on class `{}`",
-                                    method_name, name
-                                ))
-                            })?;
-                            self.emit_line(
-                                &format!(
-                                    "rt.classAddMethod({}, {}, &{});",
-                                    class_var,
-                                    zig_escape_string(&method_name),
-                                    zig_name
-                                ),
-                                stat.pos(),
-                            );
-                        }
-                        Exp::Pass(_) => {}
-                        other => {
-                            return Err(CodegenError::Unsupported(format!(
-                                "class body expression is not supported by the Zig backend yet: {}",
-                                exp_kind(other)
-                            )));
-                        }
-                    }
-                }
             }
             Exp::MacroDef(_) => {}
+            Exp::FunctionDef(_) => {
+                return Err(CodegenError::Unsupported(
+                    "function definitions are not supported by the static Zig backend yet"
+                        .to_string(),
+                ));
+            }
+            Exp::ClassDef(_) => {
+                return Err(CodegenError::Unsupported(
+                    "class definitions are not supported by the static Zig backend yet".to_string(),
+                ));
+            }
+            Exp::Return(_) => {
+                return Err(CodegenError::Unsupported(
+                    "return is not supported outside functions in the static Zig backend yet"
+                        .to_string(),
+                ));
+            }
             _ => {
                 let value = self.expr(stat)?;
-                self.emit_stat(&format!("_ = {};", value), stat);
+                let ty = self.type_of(stat);
+                if matches!(ty, Type::Void) {
+                    self.emit_stat(&format!("{value};"), stat);
+                } else {
+                    self.emit_stat(&format!("_ = {value};"), stat);
+                }
             }
         }
         Ok(())
     }
 
-    fn codegen_assign(&mut self, var: &Exp, exp: &Exp, stat: &Exp) -> Result<(), CodegenError> {
-        let value = self.expr(exp)?;
-        match var {
-            Exp::Id(IdExp { name, .. }) => {
-                let id = self.ident(name);
-                self.emit_stat(&format!("{} = {};", id, value), stat);
-                if self.function_depth == 0 {
-                    self.emit_line(
-                        &format!("rt.envSet({}, {});", zig_escape_string(name), id),
-                        stat.pos(),
-                    );
+    fn codegen_print(&mut self, args: &[Exp], stat: &Exp) -> Result<(), CodegenError> {
+        let mut fmt = String::new();
+        let mut values = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            if index > 0 {
+                fmt.push(' ');
+            }
+            let ty = self.type_of(arg);
+            let code = self.expr(arg)?;
+            match ty {
+                Type::Int | Type::Float => {
+                    fmt.push_str("{d}");
+                    values.push(code);
+                }
+                Type::Bool => {
+                    fmt.push_str("{s}");
+                    values.push(format!("(if ({code}) \"True\" else \"False\")"));
+                }
+                Type::String => {
+                    fmt.push_str("{s}");
+                    values.push(code);
+                }
+                other => {
+                    return Err(CodegenError::Unsupported(format!(
+                        "printing a value of type `{other:?}` is not supported by the static Zig backend yet"
+                    )));
                 }
             }
-            Exp::ListAccess(ListAccessExp {
-                prefix_exp,
-                key_exp,
-                ..
-            }) => {
-                let container = self.expr(prefix_exp)?;
-                let key = self.expr(key_exp)?;
-                self.emit_stat(
-                    &format!("rt.setIndex({}, {}, {});", container, key, value),
-                    stat,
-                );
-            }
-            Exp::ObjectAccess(ObjectAccessExp {
-                prefix_exp,
-                key_exp,
-                ..
-            }) => {
-                let object = self.expr(prefix_exp)?;
-                let name = match key_exp.as_ref() {
-                    Exp::Id(IdExp { name, .. }) => name,
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "attribute assignment requires an identifier".to_string(),
-                        ));
-                    }
-                };
-                let name = zig_escape_string(name);
-                self.emit_stat(
-                    &format!("rt.setAttr({}, {}, {});", object, name, value),
-                    stat,
-                );
-            }
+        }
+        fmt.push('\n');
+        let fmt_literal = zig_escape_string(&fmt);
+        let args_literal = if values.is_empty() {
+            ".{}".to_string()
+        } else {
+            format!(".{{{}}}", values.join(", "))
+        };
+        self.emit_stat(
+            &format!("__cantonese_print({fmt_literal}, {args_literal});"),
+            stat,
+        );
+        Ok(())
+    }
+
+    fn codegen_assign(&mut self, var: &Exp, exp: &Exp, stat: &Exp) -> Result<(), CodegenError> {
+        let value = self.expr(exp)?;
+        let name = match var {
+            Exp::Id(IdExp { name, .. }) => name.clone(),
+            Exp::Annotation(AnnotationExp { exp, .. }) => match exp.as_ref() {
+                Exp::Id(IdExp { name, .. }) => name.clone(),
+                _ => {
+                    return Err(CodegenError::Unsupported(
+                        "assignment target must be an identifier".to_string(),
+                    ));
+                }
+            },
             _ => {
                 return Err(CodegenError::Unsupported(
-                    "unsupported assignment target".to_string(),
+                    "only identifier assignment is supported by the static Zig backend yet"
+                        .to_string(),
                 ));
             }
-        }
+        };
+        let id = self.ident(&name);
+        self.emit_stat(&format!("{id} = {value};"), stat);
         Ok(())
     }
 
@@ -650,280 +353,77 @@ impl ZigCodegen {
         Ok(())
     }
 
-    fn exprs(&mut self, exps: &[Exp]) -> Result<Vec<String>, CodegenError> {
-        exps.iter().map(|exp| self.expr(exp)).collect()
-    }
-
-    fn make_list_expr(&mut self, exps: &[Exp]) -> Result<String, CodegenError> {
-        let values = self.exprs(exps)?;
-        Ok(format!(
-            "rt.listFrom(&[_]rt.Value{{{}}})",
-            values.join(", ")
-        ))
-    }
-
-    /// Build a `rt.Args` literal, separating positional arguments from
-    /// keyword arguments written as `name=value`.
-    fn call_args(&mut self, args: &[Exp]) -> Result<String, CodegenError> {
-        let mut positional = Vec::new();
-        let mut named_keys = Vec::new();
-        let mut named_values = Vec::new();
-        for arg in args {
-            match arg {
-                Exp::Assign(AssignExp { exp1, exp2, .. }) => {
-                    let key = match exp1.as_ref() {
-                        Exp::Id(IdExp { name, .. }) => name,
-                        _ => {
-                            return Err(CodegenError::Unsupported(
-                                "keyword argument name must be an identifier".to_string(),
-                            ));
-                        }
-                    };
-                    named_keys.push(zig_escape_string(key));
-                    named_values.push(self.expr(exp2)?);
-                }
-                _ => positional.push(self.expr(arg)?),
-            }
-        }
-        Ok(format!(
-            ".{{ .positional = &[_]rt.Value{{{}}}, .named_keys = &[_][]const u8{{{}}}, .named_values = &[_]rt.Value{{{}}} }}",
-            positional.join(", "),
-            named_keys.join(", "),
-            named_values.join(", ")
-        ))
-    }
-
-    fn call_expr(&mut self, callee: &Exp, args: &[Exp]) -> Result<String, CodegenError> {
-        match callee {
-            Exp::Id(IdExp { name, .. }) => {
-                if let Some(zig_callee) = self.functions.get(name).cloned() {
-                    let call_args = self.call_args(args)?;
-                    Ok(format!("{}({})", zig_callee, call_args))
+    fn expr(&mut self, exp: &Exp) -> Result<String, CodegenError> {
+        match exp {
+            Exp::String(StringExp { s, .. }) => zig_string_literal(s),
+            Exp::Numeral(NumeralExp { val, .. }) => {
+                let ty = self.type_of(exp);
+                if matches!(ty, Type::Float) {
+                    Ok(format!("@as(f64, {})", float_literal(val)?))
                 } else {
-                    let call_args = self.call_args(args)?;
+                    Ok(format!("@as(i64, {})", integer_literal(val)?))
+                }
+            }
+            Exp::True(TrueExp { .. }) => Ok("true".to_string()),
+            Exp::False(FalseExp { .. }) => Ok("false".to_string()),
+            Exp::Null(NullExp { .. }) => Err(CodegenError::Unsupported(
+                "null is not supported by the static Zig backend yet".to_string(),
+            )),
+            Exp::Id(IdExp { name, .. }) => match name.as_str() {
+                "啱" => Ok("true".to_string()),
+                "唔啱" => Ok("false".to_string()),
+                "桔" => Err(CodegenError::Unsupported(
+                    "null is not supported by the static Zig backend yet".to_string(),
+                )),
+                _ => {
+                    if !self.locals.contains(name) {
+                        return Err(CodegenError::Unsupported(format!(
+                            "unknown identifier `{name}` in the static Zig backend"
+                        )));
+                    }
+                    Ok(self.ident(name))
+                }
+            },
+            Exp::Parens(ParensExp { exp, .. }) => {
+                let inner = self.expr(exp)?;
+                Ok(format!("({inner})"))
+            }
+            Exp::Annotation(annotation) => self.expr(&annotation.exp),
+            Exp::Binop(BinopExp { op, exp1, exp2, .. }) => self.codegen_binop(exp, op, exp1, exp2),
+            Exp::Unop(UnopExp { op, exp, .. }) => {
+                let value = self.expr(exp)?;
+                match op.as_str() {
+                    "-" => Ok(format!("(-{value})")),
+                    "not" => Ok(format!("(!{value})")),
+                    "~" => Ok(format!("(~{value})")),
+                    other => Err(CodegenError::Unsupported(format!(
+                        "unary operator `{other}` is not supported by the static Zig backend"
+                    ))),
+                }
+            }
+            Exp::Concat(ConcatExp { exps, .. }) => {
+                if exps.is_empty() {
+                    return Ok("\"\"".to_string());
+                }
+                let mut parts = Vec::new();
+                for exp in exps {
+                    let ty = self.type_of(exp);
+                    if !matches!(ty, Type::String) {
+                        return Err(CodegenError::Unsupported(format!(
+                            "concatenation only supports strings in the static Zig backend (got {ty:?})"
+                        )));
+                    }
+                    parts.push(self.expr(exp)?);
+                }
+                if parts.len() == 1 {
+                    Ok(parts.remove(0))
+                } else {
                     Ok(format!(
-                        "rt.callValue(rt.envGet({}), {})",
-                        zig_escape_string(name),
-                        call_args
+                        "__cantonese_concat(&[_][]const u8{{{}}})",
+                        parts.join(", ")
                     ))
                 }
             }
-            Exp::ObjectAccess(ObjectAccessExp {
-                prefix_exp,
-                key_exp,
-                ..
-            }) => {
-                let method = match key_exp.as_ref() {
-                    Exp::Id(IdExp { name, .. }) => name.clone(),
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "method name must be an identifier".to_string(),
-                        ));
-                    }
-                };
-
-                let object = self.expr(prefix_exp)?;
-                let call_args = self.call_args(args)?;
-                Ok(format!(
-                    "rt.callMethod({}, {}, {})",
-                    object,
-                    zig_escape_string(&method),
-                    call_args
-                ))
-            }
-            _ => Err(CodegenError::Unsupported(
-                "indirect function calls are not supported by the Zig backend".to_string(),
-            )),
-        }
-    }
-
-    fn instantiate_class(&mut self, class: &str, args: &[Exp]) -> Result<String, CodegenError> {
-        let class_var = self.classes.get(class).cloned().ok_or_else(|| {
-            CodegenError::Unsupported(format!(
-                "unknown class `{}` cannot be instantiated by the Zig backend",
-                class
-            ))
-        })?;
-
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        for arg in args {
-            match arg {
-                Exp::Assign(AssignExp { exp1, exp2, .. }) => {
-                    let key = match exp1.as_ref() {
-                        Exp::Id(IdExp { name, .. }) => name.clone(),
-                        _ => {
-                            return Err(CodegenError::Unsupported(
-                                "class constructor keyword must be an identifier".to_string(),
-                            ));
-                        }
-                    };
-                    keys.push(zig_escape_string(&key));
-                    values.push(self.expr(exp2)?);
-                }
-                _ => {
-                    return Err(CodegenError::Unsupported(
-                        "class instantiation requires keyword arguments like `field=value`"
-                            .to_string(),
-                    ));
-                }
-            }
-        }
-
-        Ok(format!(
-            "rt.classInstantiate({}, &[_][]const u8{{{}}}, &[_]rt.Value{{{}}})",
-            class_var,
-            keys.join(", "),
-            values.join(", ")
-        ))
-    }
-
-    pub fn expr(&mut self, exp: &Exp) -> Result<String, CodegenError> {
-        match exp {
-            Exp::String(StringExp { s, .. }) => {
-                Ok(format!("rt.string({})", zig_string_literal(s)?))
-            }
-            Exp::Numeral(NumeralExp { val, .. }) => Ok(numeral_expr(val)),
-            Exp::Id(IdExp { name, .. }) => match name.as_str() {
-                "啱" => Ok("rt.boolean(true)".to_string()),
-                "唔啱" => Ok("rt.boolean(false)".to_string()),
-                "桔" => Ok("rt.nilValue()".to_string()),
-                _ => {
-                    if self.locals.contains(name) || self.classes.contains_key(name) {
-                        Ok(self.ident(name))
-                    } else {
-                        Ok(format!("rt.envGet({})", zig_escape_string(name)))
-                    }
-                }
-            },
-            Exp::True(TrueExp { .. }) => Ok("rt.boolean(true)".to_string()),
-            Exp::False(FalseExp { .. }) => Ok("rt.boolean(false)".to_string()),
-            Exp::Null(NullExp { .. }) => Ok("rt.nilValue()".to_string()),
-            Exp::Parens(ParensExp { exp, .. }) => {
-                let inner = self.expr(exp)?;
-                Ok(format!("({})", inner))
-            }
-            Exp::Annotation(annotation) => self.expr(&annotation.exp),
-            Exp::Binop(BinopExp { op, exp1, exp2, .. }) => {
-                let left = self.expr(exp1)?;
-                let right = self.expr(exp2)?;
-                let op = op.trim();
-                let call = match op {
-                    "+" => "add",
-                    "-" => "sub",
-                    "*" => "mul",
-                    "/" => "div",
-                    "//" => "floorDiv",
-                    "%" => "mod",
-                    "**" => "pow",
-                    "==" | "!=" => "eq",
-                    "<" => "lt",
-                    "<=" => "le",
-                    ">" => "gt",
-                    ">=" => "ge",
-                    "and" => "andValue",
-                    "or" => "orValue",
-                    _ => {
-                        return Err(CodegenError::Unsupported(format!(
-                            "binary operator `{}` is not supported by the Zig backend",
-                            op
-                        )));
-                    }
-                };
-                if op == "!=" {
-                    Ok(format!("rt.not(rt.eq({}, {}))", left, right))
-                } else {
-                    Ok(format!("rt.{}({}, {})", call, left, right))
-                }
-            }
-            Exp::Unop(UnopExp { op, exp, .. }) => {
-                let value = self.expr(exp)?;
-                let call = match op.as_str() {
-                    "-" => "neg",
-                    "not" => "not",
-                    "~" => "bitNot",
-                    _ => {
-                        return Err(CodegenError::Unsupported(format!(
-                            "unary operator `{}` is not supported by the Zig backend",
-                            op
-                        )));
-                    }
-                };
-                Ok(format!("rt.{}({})", call, value))
-            }
-            Exp::Concat(ConcatExp { exps, .. }) => {
-                let values = self.exprs(exps)?;
-                if values.is_empty() {
-                    return Ok("rt.string(\"\")".to_string());
-                }
-                let mut iter = values.into_iter();
-                let mut result = iter.next().unwrap();
-                for value in iter {
-                    result = format!("rt.concat({}, {})", result, value);
-                }
-                Ok(result)
-            }
-            Exp::List(ListExp { elem_exps, .. }) => self.make_list_expr(elem_exps),
-            Exp::Map(MapExp { elem_exps, .. }) => {
-                let mut keys = Vec::new();
-                let mut values = Vec::new();
-                for elem in elem_exps {
-                    match elem {
-                        Exp::Mapping(MappingExp { exp1, exp2, .. }) => {
-                            keys.push(self.expr(exp1)?);
-                            values.push(self.expr(exp2)?);
-                        }
-                        _ => {
-                            return Err(CodegenError::Unsupported(
-                                "the Zig backend only supports maps with `key ==> value` entries"
-                                    .to_string(),
-                            ));
-                        }
-                    }
-                }
-                Ok(format!(
-                    "rt.mapFrom(&[_]rt.Value{{{}}}, &[_]rt.Value{{{}}})",
-                    keys.join(", "),
-                    values.join(", ")
-                ))
-            }
-            Exp::Mapping(_) => Err(CodegenError::Unsupported(
-                "mapping expressions are only supported inside map literals in the Zig backend"
-                    .to_string(),
-            )),
-            Exp::ListAccess(ListAccessExp {
-                prefix_exp,
-                key_exp,
-                ..
-            }) => {
-                let container = self.expr(prefix_exp)?;
-                let key = self.expr(key_exp)?;
-                Ok(format!("rt.index({}, {})", container, key))
-            }
-            Exp::ObjectAccess(ObjectAccessExp {
-                prefix_exp,
-                key_exp,
-                ..
-            }) => {
-                let object = self.expr(prefix_exp)?;
-                let name = match key_exp.as_ref() {
-                    Exp::Id(IdExp { name, .. }) => name,
-                    _ => {
-                        return Err(CodegenError::Unsupported(
-                            "attribute access requires an identifier".to_string(),
-                        ));
-                    }
-                };
-                Ok(format!("rt.attr({}, {})", object, zig_escape_string(name)))
-            }
-            Exp::FuncCall(FuncCallExp {
-                prefix_exp, args, ..
-            }) => match prefix_exp.as_ref() {
-                Exp::Id(IdExp { name, .. }) if self.classes.contains_key(name) => {
-                    self.instantiate_class(name, args)
-                }
-                _ => self.call_expr(prefix_exp, args),
-            },
             Exp::IfElse(IfElseExp {
                 if_cond_exp,
                 if_exp,
@@ -933,69 +433,175 @@ impl ZigCodegen {
                 let cond = self.expr(if_cond_exp)?;
                 let then_value = self.expr(if_exp)?;
                 let else_value = self.expr(else_exp)?;
-                Ok(format!(
-                    "(if (rt.truthy({})) {} else {})",
-                    cond, then_value, else_value
-                ))
+                Ok(format!("(if ({cond}) ({then_value}) else ({else_value}))"))
             }
-            Exp::Assign(_) => Err(CodegenError::Unsupported(
-                "assignment expressions are not supported by the Zig backend".to_string(),
+            Exp::Binding(_) => Err(CodegenError::Unsupported(
+                "binding expressions are not supported by the static Zig backend yet".to_string(),
             )),
-            Exp::Lambda(_) => Err(CodegenError::Unsupported(
-                "lambdas are not supported by the Zig backend".to_string(),
+            Exp::List(_) => Err(CodegenError::Unsupported(
+                "lists are not supported by the static Zig backend yet".to_string(),
             )),
-            Exp::Names(NamesExp { .. }) => Err(CodegenError::Unsupported(
-                "qualified names are not supported by the Zig backend".to_string(),
+            Exp::Map(_) | Exp::Mapping(_) => Err(CodegenError::Unsupported(
+                "maps are not supported by the static Zig backend yet".to_string(),
             )),
-            Exp::VarArg(_) => Err(CodegenError::Unsupported(
-                "varargs are not supported by the Zig backend".to_string(),
+            Exp::ListAccess(_) => Err(CodegenError::Unsupported(
+                "list/map indexing is not supported by the static Zig backend yet".to_string(),
             )),
-            Exp::AttrAccess(_) => Err(CodegenError::Unsupported(
-                "attribute access suffix is not supported by the Zig backend".to_string(),
+            Exp::ObjectAccess(_) => Err(CodegenError::Unsupported(
+                "attribute access is not supported by the static Zig backend yet".to_string(),
             )),
-            Exp::MetaId(_) | Exp::PatRep(_) | Exp::BlockRep(_) => Err(CodegenError::Unsupported(
-                "macro-related expression node is not supported by the Zig backend".to_string(),
+            Exp::FuncCall(_) => Err(CodegenError::Unsupported(
+                "function calls are not supported by the static Zig backend yet".to_string(),
             )),
             _ => Err(CodegenError::Unsupported(format!(
-                "expression form cannot be used as a value in the Zig backend yet: {}",
+                "expression form cannot be used as a value in the static Zig backend yet: {}",
                 exp_kind(exp)
+            ))),
+        }
+    }
+
+    fn codegen_binop(
+        &mut self,
+        exp: &Exp,
+        op: &str,
+        exp1: &Exp,
+        exp2: &Exp,
+    ) -> Result<String, CodegenError> {
+        let left_ty = self.type_of(exp1);
+        let right_ty = self.type_of(exp2);
+        let result_ty = self.type_of(exp);
+        let left = self.expr(exp1)?;
+        let right = self.expr(exp2)?;
+        let op = op.trim();
+
+        match op {
+            "and" => return Ok(format!("({left} and {right})")),
+            "or" => return Ok(format!("({left} or {right})")),
+            "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                if matches!(left_ty, Type::String) && matches!(right_ty, Type::String) {
+                    return match op {
+                        "==" => Ok(format!("std.mem.eql(u8, {left}, {right})")),
+                        "!=" => Ok(format!("(!std.mem.eql(u8, {left}, {right}))")),
+                        _ => Err(CodegenError::Unsupported(
+                            "only == and != are supported for strings in the static Zig backend"
+                                .to_string(),
+                        )),
+                    };
+                }
+                let (left, right) = coerce_numeric_pair(left, &left_ty, right, &right_ty)?;
+                return Ok(format!("({left} {op} {right})"));
+            }
+            "+" | "-" | "*" | "/" | "//" | "%" => {
+                if matches!(result_ty, Type::Float) {
+                    let left = to_float_code(left, &left_ty)?;
+                    let right = to_float_code(right, &right_ty)?;
+                    let value = match op {
+                        "+" => format!("({left} + {right})"),
+                        "-" => format!("({left} - {right})"),
+                        "*" => format!("({left} * {right})"),
+                        "/" => format!("({left} / {right})"),
+                        "//" => format!("@floor({left} / {right})"),
+                        "%" => format!("@mod({left}, {right})"),
+                        _ => unreachable!(),
+                    };
+                    return Ok(value);
+                }
+                let value = match op {
+                    "+" => format!("({left} + {right})"),
+                    "-" => format!("({left} - {right})"),
+                    "*" => format!("({left} * {right})"),
+                    "/" => format!("@divTrunc({left}, {right})"),
+                    "//" => format!("@divFloor({left}, {right})"),
+                    "%" => format!("@mod({left}, {right})"),
+                    _ => unreachable!(),
+                };
+                return Ok(value);
+            }
+            other => Err(CodegenError::Unsupported(format!(
+                "binary operator `{other}` is not supported by the static Zig backend"
             ))),
         }
     }
 }
 
-fn numeral_expr(value: &str) -> String {
-    if let Ok(integer) = value.parse::<i64>() {
-        return format!("rt.integer({})", integer);
+fn to_float_code(code: String, ty: &Type) -> Result<String, CodegenError> {
+    match ty {
+        Type::Float => Ok(code),
+        Type::Int => Ok(format!("@as(f64, @floatFromInt({code}))")),
+        other => Err(CodegenError::Unsupported(format!(
+            "cannot convert type `{other:?}` to f64 in the static Zig backend"
+        ))),
     }
-    if let Some(hex) = value
+}
+
+fn coerce_numeric_pair(
+    left: String,
+    left_ty: &Type,
+    right: String,
+    right_ty: &Type,
+) -> Result<(String, String), CodegenError> {
+    if matches!(left_ty, Type::Float) || matches!(right_ty, Type::Float) {
+        return Ok((
+            to_float_code(left, left_ty)?,
+            to_float_code(right, right_ty)?,
+        ));
+    }
+    match (left_ty, right_ty) {
+        (Type::Int, Type::Int) | (Type::Bool, Type::Bool) | (Type::String, Type::String) => {
+            Ok((left, right))
+        }
+        _ => Err(CodegenError::Unsupported(format!(
+            "cannot compare `{left_ty:?}` and `{right_ty:?}` in the static Zig backend"
+        ))),
+    }
+}
+
+fn integer_literal(value: &str) -> Result<String, CodegenError> {
+    let cleaned = value.replace('_', "");
+    if let Ok(integer) = cleaned.parse::<i64>() {
+        return Ok(integer.to_string());
+    }
+    if let Some(hex) = cleaned
         .strip_prefix("0x")
-        .or_else(|| value.strip_prefix("0X"))
+        .or_else(|| cleaned.strip_prefix("0X"))
     {
         if let Ok(integer) = i64::from_str_radix(hex, 16) {
-            return format!("rt.integer({})", integer);
+            return Ok(integer.to_string());
         }
     }
-    if let Some(binary) = value
+    if let Some(binary) = cleaned
         .strip_prefix("0b")
-        .or_else(|| value.strip_prefix("0B"))
+        .or_else(|| cleaned.strip_prefix("0B"))
     {
         if let Ok(integer) = i64::from_str_radix(binary, 2) {
-            return format!("rt.integer({})", integer);
+            return Ok(integer.to_string());
         }
     }
-    if let Some(octal) = value
+    if let Some(octal) = cleaned
         .strip_prefix("0o")
-        .or_else(|| value.strip_prefix("0O"))
+        .or_else(|| cleaned.strip_prefix("0O"))
     {
         if let Ok(integer) = i64::from_str_radix(octal, 8) {
-            return format!("rt.integer({})", integer);
+            return Ok(integer.to_string());
         }
     }
-    if let Ok(float) = value.parse::<f64>() {
-        return format!("rt.floating({:?})", float);
+    Err(CodegenError::Unsupported(format!(
+        "invalid integer literal `{value}`"
+    )))
+}
+
+fn float_literal(value: &str) -> Result<String, CodegenError> {
+    let cleaned = value.replace('_', "");
+    if let Ok(float) = cleaned.parse::<f64>() {
+        let mut rendered = format!("{float:?}");
+        if !rendered.contains('.') && !rendered.contains('e') && !rendered.contains('E') {
+            rendered.push_str(".0");
+        }
+        return Ok(rendered);
     }
-    format!("rt.floating(@as(f64, {}))", value)
+    Err(CodegenError::Unsupported(format!(
+        "invalid float literal `{value}`"
+    )))
 }
 
 /// Convert a Cantonese string literal (which includes its surrounding quotes)
@@ -1013,144 +619,144 @@ fn zig_string_literal(raw: &str) -> Result<String, CodegenError> {
             "malformed string literal".to_string(),
         ));
     }
-
     Ok(zig_escape_string(&raw[1..raw.len() - 1]))
 }
 
-/// Collect every identifier assigned in a block.  The Zig backend hoists these
-/// declarations so values remain visible across nested `if`/loop bodies.
-fn collect_assigned(stats: &[Exp], out: &mut Vec<String>) {
-    fn add(name: &str, out: &mut Vec<String>) {
-        if !out.iter().any(|existing| existing == name) {
-            out.push(name.to_string());
-        }
-    }
-
-    for stat in stats {
-        match stat {
-            Exp::AssignStat(AssignStat {
-                var_list, exp_list, ..
-            })
-            | Exp::AssignBlock(AssignBlockStat {
-                var_list, exp_list, ..
-            }) => {
-                for var in var_list {
-                    if let Exp::Id(IdExp { name, .. }) = var {
-                        add(name, out);
-                    }
-                }
-                for exp in exp_list {
-                    collect_expr_assigned(exp, out);
-                }
-            }
-            Exp::If(IfStat {
-                if_exp,
-                if_block,
-                elif_exps,
-                elif_blocks,
-                else_blocks,
-                ..
-            }) => {
-                collect_expr_assigned(if_exp, out);
-                collect_assigned(if_block, out);
-                for exp in elif_exps {
-                    collect_expr_assigned(exp, out);
-                }
-                for block in elif_blocks {
-                    collect_assigned(block, out);
-                }
-                for block in else_blocks {
-                    collect_assigned(block, out);
-                }
-            }
-            Exp::While(WhileStat {
-                cond_exp, blocks, ..
-            }) => {
-                collect_expr_assigned(cond_exp, out);
-                collect_assigned(blocks, out);
-            }
-            Exp::For(ForStat {
-                var,
-                from_exp,
-                to_exp,
-                blocks,
-                ..
-            }) => {
-                if let Exp::Id(IdExp { name, .. }) = &**var {
-                    add(name, out);
-                }
-                collect_expr_assigned(from_exp, out);
-                collect_expr_assigned(to_exp, out);
-                collect_assigned(blocks, out);
-            }
-            Exp::ForEach(ForEachStat {
-                id_list,
-                exp_list,
-                blocks,
-                ..
-            }) => {
-                for id in id_list {
-                    if let Exp::Id(IdExp { name, .. }) = id {
-                        add(name, out);
-                    }
-                }
-                for exp in exp_list {
-                    collect_expr_assigned(exp, out);
-                }
-                collect_assigned(blocks, out);
-            }
-            Exp::Print(PrintStat { args, .. }) => {
-                for exp in args {
-                    collect_expr_assigned(exp, out);
-                }
-            }
-            Exp::FuncCall(_) | Exp::Assign(_) => collect_expr_assigned(stat, out),
-            Exp::Return(ReturnStat { exps, .. }) => {
-                for exp in exps {
-                    collect_expr_assigned(exp, out);
-                }
-            }
-            _ => {}
-        }
+fn ident_name(exp: &Exp) -> Option<String> {
+    match exp {
+        Exp::Id(IdExp { name, .. }) => Some(name.clone()),
+        Exp::Annotation(AnnotationExp { exp, .. }) => ident_name(exp),
+        _ => None,
     }
 }
 
-fn collect_expr_assigned(exp: &Exp, out: &mut Vec<String>) {
-    match exp {
-        Exp::Assign(assign) => {
-            if let Exp::Id(IdExp { name, .. }) = assign.exp1.as_ref() {
-                if !out.iter().any(|existing| existing == name) {
-                    out.push(name.clone());
-                }
+fn add_target_type(var: &Exp, typed: &TypedProgram, out: &mut Vec<(String, Type)>) {
+    let (name, ty) = match var {
+        Exp::Id(IdExp { name, .. }) => (
+            name.clone(),
+            typed.type_of(var).cloned().unwrap_or(Type::Any),
+        ),
+        Exp::Annotation(AnnotationExp { exp, .. }) => {
+            let Some(name) = ident_name(exp) else {
+                return;
+            };
+            let ty = typed
+                .type_of(var)
+                .cloned()
+                .or_else(|| typed.type_of(exp).cloned())
+                .unwrap_or(Type::Any);
+            (name, ty)
+        }
+        _ => return,
+    };
+    if !out.iter().any(|(existing, _)| existing == &name) {
+        out.push((name, ty));
+    }
+}
+
+fn collect_var_types(stats: &[Exp], typed: &TypedProgram) -> Vec<(String, Type)> {
+    let mut out = Vec::new();
+    for stat in stats {
+        collect_var_types_stat(stat, typed, &mut out);
+    }
+    out
+}
+
+fn collect_var_types_block(blocks: &[Exp], typed: &TypedProgram, out: &mut Vec<(String, Type)>) {
+    for stat in blocks {
+        collect_var_types_stat(stat, typed, out);
+    }
+}
+
+fn collect_var_types_stat(stat: &Exp, typed: &TypedProgram, out: &mut Vec<(String, Type)>) {
+    match stat {
+        Exp::AssignStat(AssignStat {
+            var_list, exp_list, ..
+        })
+        | Exp::AssignBlock(AssignBlockStat {
+            var_list, exp_list, ..
+        }) => {
+            for var in var_list {
+                add_target_type(var, typed, out);
             }
-            collect_expr_assigned(&assign.exp2, out);
+            for exp in exp_list {
+                collect_var_types_expr(exp, typed, out);
+            }
         }
-        Exp::Binop(BinopExp { exp1, exp2, .. }) => {
-            collect_expr_assigned(exp1, out);
-            collect_expr_assigned(exp2, out);
+        Exp::If(IfStat {
+            if_exp,
+            if_block,
+            elif_exps,
+            elif_blocks,
+            else_blocks,
+            ..
+        }) => {
+            collect_var_types_expr(if_exp, typed, out);
+            collect_var_types_block(if_block, typed, out);
+            for exp in elif_exps {
+                collect_var_types_expr(exp, typed, out);
+            }
+            for block in elif_blocks {
+                collect_var_types_block(block, typed, out);
+            }
+            for block in else_blocks {
+                collect_var_types_block(block, typed, out);
+            }
         }
-        Exp::Unop(UnopExp { exp, .. }) => collect_expr_assigned(exp, out),
+        Exp::While(WhileStat {
+            cond_exp, blocks, ..
+        }) => {
+            collect_var_types_expr(cond_exp, typed, out);
+            collect_var_types_block(blocks, typed, out);
+        }
+        Exp::For(ForStat {
+            from_exp,
+            to_exp,
+            blocks,
+            ..
+        }) => {
+            collect_var_types_expr(from_exp, typed, out);
+            collect_var_types_expr(to_exp, typed, out);
+            collect_var_types_block(blocks, typed, out);
+        }
+        Exp::Print(PrintStat { args, .. }) => {
+            for arg in args {
+                collect_var_types_expr(arg, typed, out);
+            }
+        }
+        other => collect_var_types_expr(other, typed, out),
+    }
+}
+
+fn collect_var_types_expr(exp: &Exp, typed: &TypedProgram, out: &mut Vec<(String, Type)>) {
+    match exp {
+        Exp::Binding(BindingExp { exp1, exp2, .. }) => {
+            add_target_type(exp1, typed, out);
+            collect_var_types_expr(exp2, typed, out);
+        }
+        Exp::Binop(BinopExp { exp1, exp2, .. }) | Exp::Mapping(MappingExp { exp1, exp2, .. }) => {
+            collect_var_types_expr(exp1, typed, out);
+            collect_var_types_expr(exp2, typed, out);
+        }
+        Exp::Unop(UnopExp { exp, .. })
+        | Exp::Parens(ParensExp { exp, .. })
+        | Exp::Annotation(AnnotationExp { exp, .. }) => {
+            collect_var_types_expr(exp, typed, out);
+        }
         Exp::Concat(ConcatExp { exps, .. }) => {
             for exp in exps {
-                collect_expr_assigned(exp, out);
+                collect_var_types_expr(exp, typed, out);
             }
         }
         Exp::List(ListExp { elem_exps, .. }) => {
             for exp in elem_exps {
-                collect_expr_assigned(exp, out);
+                collect_var_types_expr(exp, typed, out);
             }
         }
         Exp::Map(MapExp { elem_exps, .. }) => {
             for exp in elem_exps {
-                collect_expr_assigned(exp, out);
+                collect_var_types_expr(exp, typed, out);
             }
-        }
-        Exp::Mapping(MappingExp { exp1, exp2, .. }) => {
-            collect_expr_assigned(exp1, out);
-            collect_expr_assigned(exp2, out);
-        }
-        Exp::Parens(ParensExp { exp, .. }) | Exp::Annotation(AnnotationExp { exp, .. }) => {
-            collect_expr_assigned(exp, out);
         }
         Exp::ListAccess(ListAccessExp {
             prefix_exp,
@@ -1162,14 +768,21 @@ fn collect_expr_assigned(exp: &Exp, out: &mut Vec<String>) {
             key_exp,
             ..
         }) => {
-            collect_expr_assigned(prefix_exp, out);
-            collect_expr_assigned(key_exp, out);
+            collect_var_types_expr(prefix_exp, typed, out);
+            collect_var_types_expr(key_exp, typed, out);
         }
         Exp::FuncCall(FuncCallExp {
             prefix_exp, args, ..
         }) => {
-            collect_expr_assigned(prefix_exp, out);
-            collect_call_args(args, out);
+            collect_var_types_expr(prefix_exp, typed, out);
+            for arg in args {
+                match arg {
+                    Exp::Binding(BindingExp { exp2, .. }) => {
+                        collect_var_types_expr(exp2, typed, out);
+                    }
+                    _ => collect_var_types_expr(arg, typed, out),
+                }
+            }
         }
         Exp::IfElse(IfElseExp {
             if_cond_exp,
@@ -1177,55 +790,11 @@ fn collect_expr_assigned(exp: &Exp, out: &mut Vec<String>) {
             else_exp,
             ..
         }) => {
-            collect_expr_assigned(if_cond_exp, out);
-            collect_expr_assigned(if_exp, out);
-            collect_expr_assigned(else_exp, out);
+            collect_var_types_expr(if_cond_exp, typed, out);
+            collect_var_types_expr(if_exp, typed, out);
+            collect_var_types_expr(else_exp, typed, out);
         }
         _ => {}
-    }
-}
-
-/// Walk call arguments.  A `name=value` argument is a keyword argument, not an
-/// assignment expression, so only its value expression is visited.
-fn collect_call_args(args: &[Exp], out: &mut Vec<String>) {
-    for arg in args {
-        match arg {
-            Exp::Assign(assign) => collect_expr_assigned(&assign.exp2, out),
-            _ => collect_expr_assigned(arg, out),
-        }
-    }
-}
-
-fn class_name(class: &ClassDefStat) -> Result<String, CodegenError> {
-    match &*class.class_name {
-        Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
-        _ => Err(CodegenError::Unsupported(
-            "class name must be an identifier".to_string(),
-        )),
-    }
-}
-
-fn method_name(method: &MethodDefStat) -> Result<String, CodegenError> {
-    match &*method.name_exp {
-        Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
-        _ => Err(CodegenError::Unsupported(
-            "method name must be an identifier".to_string(),
-        )),
-    }
-}
-
-fn attr_def_name(attr: &Exp) -> Result<String, CodegenError> {
-    match attr {
-        Exp::Annotation(AnnotationExp { exp, .. }) => match exp.as_ref() {
-            Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
-            _ => Err(CodegenError::Unsupported(
-                "attribute name must be an identifier".to_string(),
-            )),
-        },
-        Exp::Id(IdExp { name, .. }) => Ok(name.clone()),
-        _ => Err(CodegenError::Unsupported(
-            "attribute name must be an identifier".to_string(),
-        )),
     }
 }
 
@@ -1235,30 +804,16 @@ fn exp_kind(exp: &Exp) -> &'static str {
         Exp::If(_) => "if",
         Exp::Print(_) => "print",
         Exp::Pass(_) => "pass",
-        Exp::Assign(_) => "assignment expression",
+        Exp::Binding(_) => "binding expression",
         Exp::AssignStat(_) => "assign",
         Exp::AssignBlock(_) => "assign block",
         Exp::For(_) => "for",
-        Exp::ForEach(_) => "for-each",
         Exp::While(_) => "while",
         Exp::FunctionDef(_) => "function definition",
-        Exp::FuncTypeDef(_) => "function type definition",
-        Exp::MethodDef(_) => "method definition",
-        Exp::AttrDef(_) => "attribute definition",
         Exp::ClassDef(_) => "class definition",
-        Exp::Import(_) => "import",
-        Exp::Raise(_) => "raise",
-        Exp::Try(_) => "try",
-        Exp::Global(_) => "global",
+        Exp::Return(_) => "return",
         Exp::Break(_) => "break",
         Exp::Continue(_) => "continue",
-        Exp::Type(_) => "type",
-        Exp::Assert(_) => "assert",
-        Exp::Return(_) => "return",
-        Exp::Del(_) => "del",
-        Exp::Cmd(_) => "shell command",
-        Exp::MethodCall(_) => "method call",
-        Exp::Match(_) => "match",
         Exp::Exit(_) => "exit",
         Exp::MacroDef(_) => "macro definition",
         _ => "expression",
@@ -1272,7 +827,11 @@ pub fn to_zig(source: &str, filename: &str) -> Result<(String, LineMap), Codegen
     let mut parser = CanParser::new(&tokens, filename);
     let stats = StatParser::parse_stats(&mut parser)?;
     let stats = modules::expand_imports(stats, filename)?;
-    let mut codegen = ZigCodegen::new();
+    let typed = TypeChecker::check_program_typed(&stats);
+    if typed.has_errors() {
+        return Err(CodegenError::TypeError(format!("{:?}", typed.errors)));
+    }
+    let mut codegen = ZigCodegen::new(typed);
     codegen.codegen_program(&stats)?;
     Ok(codegen.into_code_and_line_map())
 }

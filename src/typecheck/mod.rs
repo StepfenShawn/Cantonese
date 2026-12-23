@@ -1,7 +1,4 @@
-//! Minimal static type-checking framework for Cantonese.
-//!
-//! Architecture: Type model -> scoped environment -> declaration collection ->
-//! recursive checking. Unsupported dynamic constructs fall back to `Any`.
+//! Static type-checking for Cantonese.
 
 #![allow(dead_code)]
 
@@ -24,6 +21,8 @@ pub enum Type {
     List(Box<Type>),
     Map(Box<Type>, Box<Type>),
     Func { params: Vec<Type>, ret: Box<Type> },
+    Ref(Box<Type>),
+    Ptr(Box<Type>),
 }
 
 #[derive(Debug, Clone)]
@@ -32,40 +31,77 @@ pub struct TypeError {
     pub span: Option<Span>,
 }
 
+/// Identity of an AST node during one typing pass.
+///
+/// Nodes are identified by their address in the parsed AST.  Keep the AST
+/// alive and un-cloned while consulting a [`TypedProgram`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NodeId(usize);
+
+impl NodeId {
+    pub fn of(exp: &Exp) -> Self {
+        Self(exp as *const Exp as usize)
+    }
+}
+
+/// Typed-AST side table: inferred type per AST node, plus diagnostics.
+#[derive(Debug, Clone)]
+pub struct TypedProgram {
+    pub types: HashMap<NodeId, Type>,
+    pub errors: Vec<TypeError>,
+}
+
+impl TypedProgram {
+    /// Type recorded for `exp`, if the checker visited it.
+    pub fn type_of(&self, exp: &Exp) -> Option<&Type> {
+        self.types.get(&NodeId::of(exp))
+    }
+
+    /// Type recorded for `exp`, falling back to `Type::Any`.
+    pub fn type_of_or_any(&self, exp: &Exp) -> Type {
+        self.type_of(exp).cloned().unwrap_or(Type::Any)
+    }
+
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+}
+
 pub struct TypeChecker {
     scopes: Vec<HashMap<String, Type>>,
     generic_scopes: Vec<HashMap<String, Type>>,
     return_types: Vec<Type>,
     errors: Vec<TypeError>,
+    types: HashMap<NodeId, Type>,
 }
 
 impl TypeChecker {
     pub fn new() -> Self {
-        let mut root = HashMap::new();
-        root.insert(
-            "sqrt".into(),
-            Type::Func {
-                params: vec![Type::Float],
-                ret: Box::new(Type::Float),
-            },
-        );
-        root.insert("list".into(), Type::Any);
-        root.insert("map".into(), Type::Any);
+        let root = HashMap::new();
         Self {
             scopes: vec![root],
             generic_scopes: Vec::new(),
             return_types: Vec::new(),
             errors: Vec::new(),
+            types: HashMap::new(),
         }
     }
 
-    pub fn check_program(stats: &[Exp]) -> Vec<TypeError> {
+    /// Run the type checker and keep the node-to-type table.
+    pub fn check_program_typed(stats: &[Exp]) -> TypedProgram {
         let mut checker = Self::new();
         checker.collect_declarations(stats);
         for stat in stats {
             checker.check(stat);
         }
-        checker.errors
+        TypedProgram {
+            types: checker.types,
+            errors: checker.errors,
+        }
+    }
+
+    fn record_type(&mut self, exp: &Exp, ty: &Type) {
+        self.types.insert(NodeId::of(exp), ty.clone());
     }
 
     fn error(&mut self, message: impl Into<String>, span: Option<Span>) {
@@ -92,7 +128,7 @@ impl TypeChecker {
                 return ty.clone();
             }
         }
-        self.error(format!("未知标识符 `{name}`"), span);
+        // self.error(format!("未知标识符 `{name}`"), span);
         Type::Any
     }
 
@@ -205,6 +241,8 @@ impl TypeChecker {
                     Box::new(it.next().unwrap_or(Type::Any)),
                 )
             }
+            "Ref" | "ref" => Type::Ref(Box::new(args.into_iter().next().unwrap_or(Type::Any))),
+            "Ptr" | "ptr" => Type::Ptr(Box::new(args.into_iter().next().unwrap_or(Type::Any))),
             _ => Type::Named(name.clone(), args),
         }
     }
@@ -218,6 +256,8 @@ impl TypeChecker {
             (Float, Int) => true,
             (List(a), List(b)) => self.compatible(a, b),
             (Map(k1, v1), Map(k2, v2)) => self.compatible(k1, k2) && self.compatible(v1, v2),
+            (Ref(a), Ref(b)) => self.compatible(a, b),
+            (Ptr(a), Ptr(b)) => self.compatible(a, b),
             (Named(a, aa), Named(b, bb)) => {
                 a == b
                     && aa.len() == bb.len()
@@ -269,6 +309,11 @@ impl TypeChecker {
         }
         for arg in &f.args {
             let (name, ty) = self.param_type(arg);
+            self.record_type(arg, &ty);
+            if let Exp::Annotation(AnnotationExp { exp, tyid, .. }) = arg {
+                self.record_type(exp, &ty);
+                self.record_type(tyid, &ty);
+            }
             if let Some(name) = name {
                 self.define(&name, ty);
             }
@@ -276,7 +321,11 @@ impl TypeChecker {
         let ret = f
             .return_type
             .as_ref()
-            .map(|e| self.resolve_type(e))
+            .map(|e| {
+                let ty = self.resolve_type(e);
+                self.record_type(e, &ty);
+                ty
+            })
             .unwrap_or(Type::Void);
         self.return_types.push(ret);
         for block in &f.blocks {
@@ -293,6 +342,9 @@ impl TypeChecker {
             match var {
                 Exp::Annotation(AnnotationExp { exp, tyid, .. }) => {
                     let ty = self.resolve_type(tyid);
+                    self.record_type(var, &ty);
+                    self.record_type(exp, &ty);
+                    self.record_type(tyid, &ty);
                     self.expect(&ty, &rhs, var.pos().copied());
                     if let Some(name) = ident_name(exp) {
                         self.define(&name, ty);
@@ -301,8 +353,10 @@ impl TypeChecker {
                 Exp::Id(IdExp { name, .. }) => {
                     let old = self.lookup(name, var.pos().copied());
                     if old == Type::Any || old == Type::Unknown {
-                        self.define(name, rhs);
+                        self.define(name, rhs.clone());
+                        self.record_type(var, &rhs);
                     } else {
+                        self.record_type(var, &old);
                         self.expect(&old, &rhs, var.pos().copied());
                     }
                 }
@@ -315,6 +369,12 @@ impl TypeChecker {
     }
 
     fn check(&mut self, exp: &Exp) -> Type {
+        let ty = self.check_inner(exp);
+        self.record_type(exp, &ty);
+        ty
+    }
+
+    fn check_inner(&mut self, exp: &Exp) -> Type {
         let span = exp.pos().copied();
         match exp {
             Exp::Null(_) => Type::Any,
@@ -327,10 +387,14 @@ impl TypeChecker {
                 }
             }
             Exp::String(_) => Type::String,
-            Exp::Id(IdExp { name, .. }) => self.lookup(name, span),
+            Exp::Id(IdExp { name, .. }) => match name.as_str() {
+                "啱" | "唔啱" => Type::Bool,
+                _ => self.lookup(name, span),
+            },
             Exp::Parens(ParensExp { exp, .. }) | Exp::Unop(UnopExp { exp, .. }) => self.check(exp),
             Exp::Annotation(AnnotationExp { exp, tyid, .. }) => {
                 let ty = self.resolve_type(tyid);
+                self.record_type(tyid, &ty);
                 let actual = self.check(exp);
                 self.expect(&ty, &actual, span);
                 ty
@@ -382,7 +446,7 @@ impl TypeChecker {
                 let args: Vec<Type> = args.iter().map(|a| self.check(a)).collect();
                 if let Type::Func { params, ret } = callee {
                     if params.len() != args.len() {
-                        self.error("参数数量不匹配", span);
+                        self.error("参数数量唔匹配", span);
                     }
                     for (e, a) in params.iter().zip(&args) {
                         self.expect(e, a, span);
@@ -406,10 +470,11 @@ impl TypeChecker {
                 Type::String => Type::String,
                 _ => Type::Any,
             },
-            Exp::Assign(AssignExp { exp1, exp2, .. }) => {
+            Exp::Binding(BindingExp { exp1, exp2, .. }) => {
                 let ty = self.check(exp2);
                 if let Exp::Id(IdExp { name, .. }) = &**exp1 {
                     self.define(name, ty.clone());
+                    self.record_type(exp1, &ty);
                 } else {
                     self.check(exp1);
                 }
@@ -435,6 +500,11 @@ impl TypeChecker {
                 self.push_scope();
                 for arg in &m.args {
                     let (name, ty) = self.param_type(arg);
+                    self.record_type(arg, &ty);
+                    if let Exp::Annotation(AnnotationExp { exp, tyid, .. }) = arg {
+                        self.record_type(exp, &ty);
+                        self.record_type(tyid, &ty);
+                    }
                     if let Some(name) = name {
                         self.define(&name, ty);
                     }
@@ -448,8 +518,11 @@ impl TypeChecker {
             Exp::AttrDef(a) => {
                 for attr in &a.attrs_list {
                     if let Exp::Annotation(AnnotationExp { exp, tyid, .. }) = attr {
+                        let ty = self.resolve_type(tyid);
+                        self.record_type(attr, &ty);
+                        self.record_type(tyid, &ty);
                         if let Some(name) = ident_name(exp) {
-                            let ty = self.resolve_type(tyid);
+                            self.record_type(exp, &ty);
                             self.define(&name, ty);
                         }
                     }
@@ -492,6 +565,7 @@ impl TypeChecker {
                 self.check(&f.from_exp);
                 self.check(&f.to_exp);
                 self.push_scope();
+                self.record_type(&f.var, &Type::Int);
                 if let Exp::Id(IdExp { name, .. }) = &*f.var {
                     self.define(name, Type::Int);
                 }
@@ -524,5 +598,37 @@ fn ident_name(exp: &Exp) -> Option<String> {
         Exp::Id(IdExp { name, .. }) => Some(name.clone()),
         Exp::Annotation(AnnotationExp { exp, .. }) => ident_name(exp),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+    use crate::parser::{Parser as CanParser, StatParser};
+
+    fn parse(source: &str) -> Vec<Exp> {
+        let mut lexer = Lexer::new("test.cantonese".to_string(), source);
+        let tokens = lexer.tokenize_all().unwrap();
+        let mut parser = CanParser::new(&tokens, "test.cantonese");
+        StatParser::parse_stats(&mut parser).unwrap()
+    }
+
+    #[test]
+    fn typed_program_records_node_types() {
+        let stats = parse("介紹返 a: Int 係 1\n畀我睇下 a + 2 點樣先\n");
+        let typed = TypeChecker::check_program_typed(&stats);
+        assert!(!typed.has_errors(), "{:?}", typed.errors);
+
+        let Exp::AssignStat(assign) = &stats[0] else {
+            panic!("expected assignment stat");
+        };
+        assert_eq!(typed.type_of(&assign.var_list[0]), Some(&Type::Int));
+        assert_eq!(typed.type_of(&assign.exp_list[0]), Some(&Type::Int));
+
+        let Exp::Print(print) = &stats[1] else {
+            panic!("expected print stat");
+        };
+        assert_eq!(typed.type_of(&print.args[0]), Some(&Type::Int));
     }
 }

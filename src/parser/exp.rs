@@ -1,7 +1,7 @@
 //! Expression parser
 
 use crate::ast::{
-    AnnotationExp, AssignExp, BinopExp, ConcatExp, Exp, FalseExp, FuncCallExp, IdExp, IfElseExp,
+    AnnotationExp, BindingExp, BinopExp, ConcatExp, Exp, FalseExp, FuncCallExp, IdExp, IfElseExp,
     LambdaExp, ListAccessExp, ListExp, MapExp, MappingExp, NullExp, NumeralExp, ObjectAccessExp,
     ParensExp, StringExp, TrueExp, TypeExp, UnopExp, VarArgExp,
 };
@@ -522,7 +522,7 @@ impl ExpParser {
                 }
                 Some(TokenType::OpAssign) => {
                     parser.skip();
-                    exp = Exp::Assign(AssignExp {
+                    exp = Exp::Binding(BindingExp {
                         exp1: Box::new(exp),
                         exp2: Box::new(Self::parse_exp(parser)?),
                         pos: None,

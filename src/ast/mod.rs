@@ -94,14 +94,14 @@ pub struct BinopExp {
 }
 impl ExpNode for BinopExp {}
 
-/// Assignment expression, e.g. `a = b`.
+/// Binding expression, e.g. `a = b`.
 #[derive(Debug, Clone)]
-pub struct AssignExp {
+pub struct BindingExp {
     pub exp1: Box<Exp>,
     pub exp2: Box<Exp>,
     pub pos: Option<Span>,
 }
-impl ExpNode for AssignExp {}
+impl ExpNode for BindingExp {}
 
 /// Type annotation expression, e.g. `x: int`.
 #[derive(Debug, Clone)]
@@ -496,7 +496,7 @@ pub enum Exp {
     Map(MapExp),
     Unop(UnopExp),
     Binop(BinopExp),
-    Assign(AssignExp),
+    Binding(BindingExp),
     Annotation(AnnotationExp),
     Mapping(MappingExp),
     TypeExp(TypeExp),
@@ -562,7 +562,7 @@ impl Exp {
             Exp::Map(e) => e.pos = pos,
             Exp::Unop(e) => e.pos = pos,
             Exp::Binop(e) => e.pos = pos,
-            Exp::Assign(e) => e.pos = pos,
+            Exp::Binding(e) => e.pos = pos,
             Exp::Annotation(e) => e.pos = pos,
             Exp::Mapping(e) => e.pos = pos,
             Exp::TypeExp(e) => e.pos = pos,
@@ -625,7 +625,7 @@ impl Exp {
             Exp::Map(e) => e.pos.as_ref(),
             Exp::Unop(e) => e.pos.as_ref(),
             Exp::Binop(e) => e.pos.as_ref(),
-            Exp::Assign(e) => e.pos.as_ref(),
+            Exp::Binding(e) => e.pos.as_ref(),
             Exp::Annotation(e) => e.pos.as_ref(),
             Exp::Mapping(e) => e.pos.as_ref(),
             Exp::TypeExp(e) => e.pos.as_ref(),
