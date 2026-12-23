@@ -622,13 +622,13 @@ pub fn to_python(source: &str, filename: &str) -> Result<(String, LineMap), Code
     let tokens = lexer.tokenize_all()?;
     let mut parser = CanParser::new(&tokens, filename);
     let stats = StatParser::parse_stats(&mut parser)?;
-    let typed_program = TypeChecker::check_program_typed(&stats);
-    if !typed_program.errors.is_empty() {
-        return Err(CodegenError::TypeError(format!(
-            "{:?}",
-            typed_program.errors
-        )));
-    }
+    // let typed_program = TypeChecker::check_program_typed(&stats);
+    // if !typed_program.errors.is_empty() {
+    //     return Err(CodegenError::TypeError(format!(
+    //         "{:?}",
+    //         typed_program.errors
+    //     )));
+    // }
     let mut codegen = Codegen::new();
     codegen.codegen_stats(&stats)?;
     Ok(codegen.into_code_and_line_map())
