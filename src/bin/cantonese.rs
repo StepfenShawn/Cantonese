@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(feature = "llvm")]
 use cantonese_rs::compiler::llvm::to_llvm;
 
 struct Options {
@@ -61,7 +62,7 @@ fn build_llvm(options: &Options, llvm_ir: &str) -> Result<PathBuf, String> {
         None => PathBuf::from(format!("{}{}", stem, env::consts::EXE_SUFFIX)),
     };
 
-    let status = Command::new("clang")
+    let status = Command::new("clang-20")
         .arg(&ll_path)
         .arg("-O2")
         .arg("-o")
@@ -92,7 +93,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-
+    #[cfg(feature = "llvm")]
     let llvm_ir = match to_llvm(&source, &options.path.to_string_lossy()) {
         Ok(ir) => ir,
         Err(error) => {
@@ -101,7 +102,10 @@ fn main() {
         }
     };
 
+    #[cfg(feature = "llvm")]
     println!("{}", llvm_ir);
+
+    #[cfg(feature = "llvm")]
     match build_llvm(&options, &llvm_ir) {
         Ok(path) => path,
         Err(error) => {

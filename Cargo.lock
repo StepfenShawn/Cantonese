@@ -221,14 +221,15 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "llvm-sys"
-version = "160.2.2"
+version = "201.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b056d975bf9f5fc1c6eac4a695ea8543d18649c39542525c9057c9c2e3ca0df"
+checksum = "e84e98a93aef66bebdc263e3b02f18fe2cdefc01154fcbc370969bdb202c28eb"
 dependencies = [
+ "anyhow",
  "cc",
  "lazy_static",
  "libc",
- "regex",
+ "regex-lite",
  "semver",
 ]
 
@@ -380,6 +381,12 @@ dependencies = [
  "memchr",
  "regex-syntax",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"

@@ -19,6 +19,7 @@ pub enum CodegenError {
 
 pub type LineMap = HashMap<usize, Vec<usize>>;
 
+#[cfg(feature = "llvm")]
 pub mod llvm;
 pub mod modules;
 pub mod py;
