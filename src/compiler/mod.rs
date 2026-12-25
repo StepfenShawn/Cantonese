@@ -11,9 +11,15 @@ pub enum CodegenError {
     Parse(#[from] ParseError),
     #[error("lex error: {0}")]
     Lex(#[from] LexError),
+    #[error("type checker error")]
+    TypeError(String),
+    #[error("llvm error: {0}")]
+    Llvm(String),
 }
 
 pub type LineMap = HashMap<usize, Vec<usize>>;
 
+#[cfg(feature = "llvm")]
+pub mod llvm;
+pub mod modules;
 pub mod py;
-pub mod zig;

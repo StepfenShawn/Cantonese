@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cantonese_rs::compiler::zig::{RUNTIME_DIR, to_zig};
+#[cfg(feature = "llvm")]
+use cantonese_rs::compiler::llvm::to_llvm;
 
 struct Options {
     path: PathBuf,
@@ -42,58 +43,35 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(Options { path, output })
 }
 
-fn materialise_runtime(dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {}", dir.display(), e))?;
-    write_dir(&RUNTIME_DIR, dir)
-}
-
-fn write_dir(entry: &include_dir::Dir<'_>, root: &Path) -> Result<(), String> {
-    for file in entry.files() {
-        let dest = root.join(file.path());
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create {}: {}", parent.display(), e))?;
-        }
-        fs::write(&dest, file.contents())
-            .map_err(|e| format!("failed to write {}: {}", dest.display(), e))?;
-    }
-    for sub in entry.dirs() {
-        write_dir(sub, root)?;
-    }
-    Ok(())
-}
-
-fn build_zig(options: &Options, zig_code: &str) -> Result<PathBuf, String> {
-    let dir_path = format!("./.cantonese_out/cantonese-zig-{}", std::process::id());
+fn build_llvm(options: &Options, llvm_ir: &str) -> Result<PathBuf, String> {
+    let dir_path = format!("./.cantonese_out/cantonese-llvm-{}", std::process::id());
     let dir = Path::new(&dir_path);
-    materialise_runtime(dir)?;
+    fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {}", dir.display(), e))?;
 
     let stem = options
         .path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("main");
-    let zig_path = dir.join(format!("{stem}.zig"));
-    fs::write(&zig_path, zig_code).map_err(|e| format!("failed to write generated Zig: {}", e))?;
+    let ll_path = dir.join(format!("{stem}.ll"));
+    fs::write(&ll_path, llvm_ir)
+        .map_err(|e| format!("failed to write generated LLVM IR: {}", e))?;
 
     let executable = match &options.output {
         Some(path) => path.clone(),
         None => PathBuf::from(format!("{}{}", stem, env::consts::EXE_SUFFIX)),
     };
 
-    let status = Command::new("zig")
-        .arg("build-exe")
-        .arg(&zig_path)
-        .arg(format!("-femit-bin={}", executable.display()))
-        .arg("--cache-dir")
-        .arg(dir.join("zig-cache"))
-        .arg("-O")
-        .arg("fast")
+    let status = Command::new("clang-20")
+        .arg(&ll_path)
+        .arg("-O2")
+        .arg("-o")
+        .arg(&executable)
         .status()
-        .map_err(|e| format!("failed to invoke `zig`: {}", e))?;
+        .map_err(|e| format!("failed to invoke `clang`: {}", e))?;
 
     if !status.success() {
-        return Err(format!("`zig` exited with status {}", status));
+        return Err(format!("`clang` exited with status {}", status));
     }
     Ok(executable)
 }
@@ -115,17 +93,20 @@ fn main() {
             std::process::exit(1);
         }
     };
-
-    let zig_code = match to_zig(&source, &options.path.to_string_lossy()) {
-        Ok((code, _)) => code,
+    #[cfg(feature = "llvm")]
+    let llvm_ir = match to_llvm(&source, &options.path.to_string_lossy()) {
+        Ok(ir) => ir,
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);
         }
     };
 
-    println!("{}", zig_code);
-    match build_zig(&options, &zig_code) {
+    #[cfg(feature = "llvm")]
+    println!("{}", llvm_ir);
+
+    #[cfg(feature = "llvm")]
+    match build_llvm(&options, &llvm_ir) {
         Ok(path) => path,
         Err(error) => {
             eprintln!("{error}");

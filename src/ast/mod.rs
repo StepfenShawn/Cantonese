@@ -94,14 +94,14 @@ pub struct BinopExp {
 }
 impl ExpNode for BinopExp {}
 
-/// Assignment expression, e.g. `a = b`.
+/// Binding expression, e.g. `a = b`.
 #[derive(Debug, Clone)]
-pub struct AssignExp {
+pub struct BindingExp {
     pub exp1: Box<Exp>,
     pub exp2: Box<Exp>,
     pub pos: Option<Span>,
 }
-impl ExpNode for AssignExp {}
+impl ExpNode for BindingExp {}
 
 /// Type annotation expression, e.g. `x: int`.
 #[derive(Debug, Clone)]
@@ -111,6 +111,15 @@ pub struct AnnotationExp {
     pub pos: Option<Span>,
 }
 impl ExpNode for AnnotationExp {}
+
+/// Type expression, e.g. `Int`, `List[Int]`, or `Map[Int, Int]`.
+#[derive(Debug, Clone)]
+pub struct TypeExp {
+    pub name: String,
+    pub type_args: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for TypeExp {}
 
 /// Mapping expression, e.g. `a ==> b`.
 #[derive(Debug, Clone)]
@@ -200,7 +209,6 @@ pub struct NamesExp {
 impl ExpNode for NamesExp {}
 
 /// Meta variable appearing inside macro *blocks* (output side), e.g. `@v`.
-/// Defined before the `Exp` enum so it can be included as a variant.
 #[derive(Debug, Clone)]
 pub struct MetaIdExp {
     pub name: String,
@@ -208,9 +216,275 @@ pub struct MetaIdExp {
 }
 impl ExpNode for MetaIdExp {}
 
+/// `if` expression with optional `elif`/`else` branches.
+#[derive(Debug, Clone)]
+pub struct IfStat {
+    pub if_exp: Box<Exp>,
+    pub if_block: Vec<Exp>,
+    pub elif_exps: Vec<Exp>,
+    pub elif_blocks: Vec<Vec<Exp>>,
+    pub else_blocks: Vec<Vec<Exp>>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for IfStat {}
+
+/// Print expression.
+#[derive(Debug, Clone)]
+pub struct PrintStat {
+    pub args: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for PrintStat {}
+
+/// `pass` / empty expression.
+#[derive(Debug, Clone)]
+pub struct PassStat {
+    pub pos: Option<Span>,
+}
+impl ExpNode for PassStat {}
+
+/// Multi-target assignment expression, e.g. `介紹返 a, b 係 1, 2`.
+#[derive(Debug, Clone)]
+pub struct AssignStat {
+    pub var_list: Vec<Exp>,
+    pub exp_list: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for AssignStat {}
+
+/// Multi-variable block assignment expression.
+#[derive(Debug, Clone)]
+pub struct AssignBlockStat {
+    pub var_list: Vec<Exp>,
+    pub exp_list: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for AssignBlockStat {}
+
+/// Numeric for-loop expression.
+#[derive(Debug, Clone)]
+pub struct ForStat {
+    pub var: Box<Exp>,
+    pub from_exp: Box<Exp>,
+    pub to_exp: Box<Exp>,
+    pub blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ForStat {}
+
+/// Iterator for-each expression.
+#[derive(Debug, Clone)]
+pub struct ForEachStat {
+    pub id_list: Vec<Exp>,
+    pub exp_list: Vec<Exp>,
+    pub blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ForEachStat {}
+
+/// While-loop expression.
+#[derive(Debug, Clone)]
+pub struct WhileStat {
+    pub cond_exp: Box<Exp>,
+    pub blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for WhileStat {}
+
+/// Function definition expression.
+#[derive(Debug, Clone)]
+pub struct FunctionDefStat {
+    pub name_exp: Box<Exp>,
+    pub type_params: Vec<Exp>,
+    pub args: Vec<Exp>,
+    pub blocks: Vec<Exp>,
+    pub return_type: Option<Box<Exp>>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for FunctionDefStat {}
+
+/// Function type signature definition expression.
+#[derive(Debug, Clone)]
+pub struct FuncTypeDefStat {
+    pub func_name: Box<Exp>,
+    pub args_type: Vec<Exp>,
+    pub return_type: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for FuncTypeDefStat {}
+
+/// Method definition expression.
+#[derive(Debug, Clone)]
+pub struct MethodDefStat {
+    pub name_exp: Box<Exp>,
+    pub args: Vec<Exp>,
+    pub class_blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for MethodDefStat {}
+
+/// Attribute definition expression.
+#[derive(Debug, Clone)]
+pub struct AttrDefStat {
+    pub attrs_list: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for AttrDefStat {}
+
+/// Class definition expression.
+#[derive(Debug, Clone)]
+pub struct ClassDefStat {
+    pub class_name: Box<Exp>,
+    pub type_params: Vec<Exp>,
+    pub class_extend: Vec<Exp>,
+    pub class_blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ClassDefStat {}
+
+/// Import expression.
+#[derive(Debug, Clone)]
+pub struct ImportStat {
+    pub names: Box<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ImportStat {}
+
+/// Raise/throw expression.
+#[derive(Debug, Clone)]
+pub struct RaiseStat {
+    pub name_exp: Box<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for RaiseStat {}
+
+/// Try-except-finally expression.
+#[derive(Debug, Clone)]
+pub struct TryStat {
+    pub try_blocks: Vec<Exp>,
+    pub except_exps: Vec<Exp>,
+    pub except_blocks: Vec<Vec<Exp>>,
+    pub finally_blocks: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for TryStat {}
+
+/// Global declaration expression.
+#[derive(Debug, Clone)]
+pub struct GlobalStat {
+    pub idlist: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for GlobalStat {}
+
+/// Break expression.
+#[derive(Debug, Clone)]
+pub struct BreakStat {
+    pub pos: Option<Span>,
+}
+impl ExpNode for BreakStat {}
+
+/// Continue expression.
+#[derive(Debug, Clone)]
+pub struct ContinueStat {
+    pub pos: Option<Span>,
+}
+impl ExpNode for ContinueStat {}
+
+/// Type declaration expression.
+#[derive(Debug, Clone)]
+pub struct TypeStat {
+    pub exps: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for TypeStat {}
+
+/// Assert expression.
+#[derive(Debug, Clone)]
+pub struct AssertStat {
+    pub exps: Box<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for AssertStat {}
+
+/// Return expression.
+#[derive(Debug, Clone)]
+pub struct ReturnStat {
+    pub exps: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ReturnStat {}
+
+/// Delete expression.
+#[derive(Debug, Clone)]
+pub struct DelStat {
+    pub exps: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for DelStat {}
+
+/// Shell/command expression.
+#[derive(Debug, Clone)]
+pub struct CmdStat {
+    pub args: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for CmdStat {}
+
+/// Method call expression used as a suffix statement.
+#[derive(Debug, Clone)]
+pub struct MethodCallStat {
+    pub name_exp: Box<Exp>,
+    pub method: Box<Exp>,
+    pub args: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for MethodCallStat {}
+
+/// Pattern-match expression.
+#[derive(Debug, Clone)]
+pub struct MatchStat {
+    pub match_id: Box<Exp>,
+    pub match_val: Vec<Exp>,
+    pub match_block: Vec<Vec<Exp>>,
+    pub default_match_block: Vec<Exp>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for MatchStat {}
+
+/// Inline native-code extension expression.
+#[derive(Debug, Clone)]
+pub struct ExtendStat {
+    pub code: String,
+    pub pos: Option<Span>,
+}
+impl ExpNode for ExtendStat {}
+
+/// Exit expression.
+#[derive(Debug, Clone)]
+pub struct ExitStat {
+    pub pos: Option<Span>,
+}
+impl ExpNode for ExitStat {}
+
+/// Macro definition expression.
+#[derive(Debug, Clone)]
+pub struct MacroDefStat {
+    pub match_pats: Vec<Vec<MacroPatItem>>,
+    pub match_block: Vec<TokenTree>,
+    pub pos: Option<Span>,
+}
+impl ExpNode for MacroDefStat {}
+
 /// Union of all expression nodes.
+///
+/// Every language construct is represented here; there is deliberately no
+/// separate statement node. A program is a sequence of expressions.
 #[derive(Debug, Clone)]
 pub enum Exp {
+    // ------------------------------------------------------------------
+    // Value-level expressions
+    // ------------------------------------------------------------------
     Null(NullExp),
     True(TrueExp),
     False(FalseExp),
@@ -222,9 +496,10 @@ pub enum Exp {
     Map(MapExp),
     Unop(UnopExp),
     Binop(BinopExp),
-    Assign(AssignExp),
+    Binding(BindingExp),
     Annotation(AnnotationExp),
     Mapping(MappingExp),
+    TypeExp(TypeExp),
     Id(IdExp),
     Parens(ParensExp),
     ObjectAccess(ObjectAccessExp),
@@ -235,337 +510,12 @@ pub enum Exp {
     IfElse(IfElseExp),
     Names(NamesExp),
     MetaId(MetaIdExp),
-    PatRep(Box<MacroMetaRepExpInPat>),
-    BlockRep(Box<MacroMetaRepExpInBlock>),
-    /// Result of expanding a statement-level macro inside an expression parse.
-    /// Used to bridge the strongly-typed `Exp`/`Stat` split back to `StatParser`.
-    StatExpansion(Box<Stat>),
-}
 
-impl ExpNode for Exp {}
-
-impl Exp {
-    /// Set the source span on this expression node.
-    pub fn set_pos(&mut self, pos: Option<Span>) {
-        match self {
-            Exp::Null(e) => e.pos = pos,
-            Exp::True(e) => e.pos = pos,
-            Exp::False(e) => e.pos = pos,
-            Exp::VarArg(e) => e.pos = pos,
-            Exp::Numeral(e) => e.pos = pos,
-            Exp::Concat(e) => e.pos = pos,
-            Exp::String(e) => e.pos = pos,
-            Exp::List(e) => e.pos = pos,
-            Exp::Map(e) => e.pos = pos,
-            Exp::Unop(e) => e.pos = pos,
-            Exp::Binop(e) => e.pos = pos,
-            Exp::Assign(e) => e.pos = pos,
-            Exp::Annotation(e) => e.pos = pos,
-            Exp::Mapping(e) => e.pos = pos,
-            Exp::Id(e) => e.pos = pos,
-            Exp::Parens(e) => e.pos = pos,
-            Exp::ObjectAccess(e) => e.pos = pos,
-            Exp::ListAccess(e) => e.pos = pos,
-            Exp::AttrAccess(e) => e.pos = pos,
-            Exp::FuncCall(e) => e.pos = pos,
-            Exp::Lambda(e) => e.pos = pos,
-            Exp::IfElse(e) => e.pos = pos,
-            Exp::Names(e) => e.pos = pos,
-            Exp::MetaId(e) => e.pos = pos,
-            Exp::PatRep(_) | Exp::BlockRep(_) | Exp::StatExpansion(_) => {
-                // Macro-related nodes carry token positions internally.
-            }
-        }
-    }
-}
-
-/// Base marker for all statement nodes.
-pub trait StatNode {}
-
-/// Function call statement.
-#[derive(Debug, Clone)]
-pub struct FuncCallStat {
-    pub func_name: Exp,
-    pub args: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for FuncCallStat {}
-
-/// If statement with optional elif/else branches.
-#[derive(Debug, Clone)]
-pub struct IfStat {
-    pub if_exp: Exp,
-    pub if_block: Vec<Stat>,
-    pub elif_exps: Vec<Exp>,
-    pub elif_blocks: Vec<Vec<Stat>>,
-    pub else_blocks: Vec<Vec<Stat>>,
-    pub pos: Option<Span>,
-}
-impl StatNode for IfStat {}
-
-/// Print statement.
-#[derive(Debug, Clone)]
-pub struct PrintStat {
-    pub args: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for PrintStat {}
-
-/// Pass statement.
-#[derive(Debug, Clone)]
-pub struct PassStat {
-    pub pos: Option<Span>,
-}
-impl StatNode for PassStat {}
-
-/// Assignment statement.
-#[derive(Debug, Clone)]
-pub struct AssignStat {
-    pub var_list: Vec<Exp>,
-    pub exp_list: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for AssignStat {}
-
-/// Multi-variable block assignment statement.
-#[derive(Debug, Clone)]
-pub struct AssignBlockStat {
-    pub var_list: Vec<Exp>,
-    pub exp_list: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for AssignBlockStat {}
-
-/// Numeric for-loop statement.
-#[derive(Debug, Clone)]
-pub struct ForStat {
-    pub var: Exp,
-    pub from_exp: Exp,
-    pub to_exp: Exp,
-    pub blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for ForStat {}
-
-/// Iterator for-each statement.
-#[derive(Debug, Clone)]
-pub struct ForEachStat {
-    pub id_list: Vec<Exp>,
-    pub exp_list: Vec<Exp>,
-    pub blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for ForEachStat {}
-
-/// While-loop statement.
-#[derive(Debug, Clone)]
-pub struct WhileStat {
-    pub cond_exp: Exp,
-    pub blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for WhileStat {}
-
-/// Function definition statement.
-#[derive(Debug, Clone)]
-pub struct FunctionDefStat {
-    pub name_exp: Exp,
-    pub args: Vec<Exp>,
-    pub blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for FunctionDefStat {}
-
-/// Function type signature definition statement.
-#[derive(Debug, Clone)]
-pub struct FuncTypeDefStat {
-    pub func_name: Exp,
-    pub args_type: Vec<Exp>,
-    pub return_type: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for FuncTypeDefStat {}
-
-/// Method definition statement.
-#[derive(Debug, Clone)]
-pub struct MethodDefStat {
-    pub name_exp: Exp,
-    pub args: Vec<Exp>,
-    pub class_blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for MethodDefStat {}
-
-/// Attribute definition statement.
-#[derive(Debug, Clone)]
-pub struct AttrDefStat {
-    pub attrs_list: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for AttrDefStat {}
-
-/// Class definition statement.
-#[derive(Debug, Clone)]
-pub struct ClassDefStat {
-    pub class_name: Exp,
-    pub class_extend: Vec<Exp>,
-    pub class_blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for ClassDefStat {}
-
-/// Import statement.
-#[derive(Debug, Clone)]
-pub struct ImportStat {
-    pub names: Exp,
-    pub pos: Option<Span>,
-}
-impl StatNode for ImportStat {}
-
-/// Raise/throw statement.
-#[derive(Debug, Clone)]
-pub struct RaiseStat {
-    pub name_exp: Exp,
-    pub pos: Option<Span>,
-}
-impl StatNode for RaiseStat {}
-
-/// Try-except-finally statement.
-#[derive(Debug, Clone)]
-pub struct TryStat {
-    pub try_blocks: Vec<Stat>,
-    pub except_exps: Vec<Exp>,
-    pub except_blocks: Vec<Vec<Stat>>,
-    pub finally_blocks: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for TryStat {}
-
-/// Global declaration statement.
-#[derive(Debug, Clone)]
-pub struct GlobalStat {
-    pub idlist: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for GlobalStat {}
-
-/// Break statement.
-#[derive(Debug, Clone)]
-pub struct BreakStat {
-    pub pos: Option<Span>,
-}
-impl StatNode for BreakStat {}
-
-/// Continue statement.
-#[derive(Debug, Clone)]
-pub struct ContinueStat {
-    pub pos: Option<Span>,
-}
-impl StatNode for ContinueStat {}
-
-/// Type declaration statement.
-#[derive(Debug, Clone)]
-pub struct TypeStat {
-    pub exps: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for TypeStat {}
-
-/// Assert statement.
-#[derive(Debug, Clone)]
-pub struct AssertStat {
-    pub exps: Exp,
-    pub pos: Option<Span>,
-}
-impl StatNode for AssertStat {}
-
-/// Return statement.
-#[derive(Debug, Clone)]
-pub struct ReturnStat {
-    pub exps: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for ReturnStat {}
-
-/// Delete statement.
-#[derive(Debug, Clone)]
-pub struct DelStat {
-    pub exps: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for DelStat {}
-
-/// Shell/command statement.
-#[derive(Debug, Clone)]
-pub struct CmdStat {
-    pub args: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for CmdStat {}
-
-/// Method call statement.
-#[derive(Debug, Clone)]
-pub struct MethodCallStat {
-    pub name_exp: Exp,
-    pub method: Exp,
-    pub args: Vec<Exp>,
-    pub pos: Option<Span>,
-}
-impl StatNode for MethodCallStat {}
-
-/// Expression statement (a bare expression).
-#[derive(Debug, Clone)]
-pub struct CallStat {
-    pub exp: Exp,
-    pub pos: Option<Span>,
-}
-impl StatNode for CallStat {}
-
-/// Pattern-match statement.
-#[derive(Debug, Clone)]
-pub struct MatchStat {
-    pub match_id: Exp,
-    pub match_val: Vec<Exp>,
-    pub match_block: Vec<Vec<Stat>>,
-    pub default_match_block: Vec<Stat>,
-    pub pos: Option<Span>,
-}
-impl StatNode for MatchStat {}
-
-/// Inline native-code extension statement.
-#[derive(Debug, Clone)]
-pub struct ExtendStat {
-    pub code: String,
-    pub pos: Option<Span>,
-}
-impl StatNode for ExtendStat {}
-
-/// Exit statement.
-#[derive(Debug, Clone)]
-pub struct ExitStat {
-    pub pos: Option<Span>,
-}
-impl StatNode for ExitStat {}
-
-/// Macro definition statement.
-/// Defined before the `Stat` enum so it can be included as a variant.
-#[derive(Debug, Clone)]
-pub struct MacroDefStat {
-    pub match_pats: Vec<Vec<MacroPatItem>>,
-    pub match_block: Vec<TokenTree>,
-    pub pos: Option<Span>,
-}
-impl StatNode for MacroDefStat {}
-
-/// Union of all statement nodes.
-#[derive(Debug, Clone)]
-pub enum Stat {
-    FuncCall(FuncCallStat),
-    If(IfStat),
     Print(PrintStat),
     Pass(PassStat),
-    Assign(AssignStat),
+    AssignStat(AssignStat),
     AssignBlock(AssignBlockStat),
+    If(IfStat),
     For(ForStat),
     ForEach(ForEachStat),
     While(WhileStat),
@@ -586,50 +536,139 @@ pub enum Stat {
     Del(DelStat),
     Cmd(CmdStat),
     MethodCall(MethodCallStat),
-    Call(CallStat),
     Match(MatchStat),
     Extend(ExtendStat),
     Exit(ExitStat),
     MacroDef(MacroDefStat),
+
+    PatRep(Box<MacroMetaRepExpInPat>),
+    BlockRep(Box<MacroMetaRepExpInBlock>),
 }
 
-impl StatNode for Stat {}
+impl ExpNode for Exp {}
 
-impl Stat {
-    /// Set the source span on this statement node.
+impl Exp {
+    /// Set the source span on this expression node.
     pub fn set_pos(&mut self, pos: Option<Span>) {
         match self {
-            Stat::FuncCall(s) => s.pos = pos,
-            Stat::If(s) => s.pos = pos,
-            Stat::Print(s) => s.pos = pos,
-            Stat::Pass(s) => s.pos = pos,
-            Stat::Assign(s) => s.pos = pos,
-            Stat::AssignBlock(s) => s.pos = pos,
-            Stat::For(s) => s.pos = pos,
-            Stat::ForEach(s) => s.pos = pos,
-            Stat::While(s) => s.pos = pos,
-            Stat::FunctionDef(s) => s.pos = pos,
-            Stat::FuncTypeDef(s) => s.pos = pos,
-            Stat::MethodDef(s) => s.pos = pos,
-            Stat::AttrDef(s) => s.pos = pos,
-            Stat::ClassDef(s) => s.pos = pos,
-            Stat::Import(s) => s.pos = pos,
-            Stat::Raise(s) => s.pos = pos,
-            Stat::Try(s) => s.pos = pos,
-            Stat::Global(s) => s.pos = pos,
-            Stat::Break(s) => s.pos = pos,
-            Stat::Continue(s) => s.pos = pos,
-            Stat::Type(s) => s.pos = pos,
-            Stat::Assert(s) => s.pos = pos,
-            Stat::Return(s) => s.pos = pos,
-            Stat::Del(s) => s.pos = pos,
-            Stat::Cmd(s) => s.pos = pos,
-            Stat::MethodCall(s) => s.pos = pos,
-            Stat::Call(s) => s.pos = pos,
-            Stat::Match(s) => s.pos = pos,
-            Stat::Extend(s) => s.pos = pos,
-            Stat::Exit(s) => s.pos = pos,
-            Stat::MacroDef(s) => s.pos = pos,
+            Exp::Null(e) => e.pos = pos,
+            Exp::True(e) => e.pos = pos,
+            Exp::False(e) => e.pos = pos,
+            Exp::VarArg(e) => e.pos = pos,
+            Exp::Numeral(e) => e.pos = pos,
+            Exp::Concat(e) => e.pos = pos,
+            Exp::String(e) => e.pos = pos,
+            Exp::List(e) => e.pos = pos,
+            Exp::Map(e) => e.pos = pos,
+            Exp::Unop(e) => e.pos = pos,
+            Exp::Binop(e) => e.pos = pos,
+            Exp::Binding(e) => e.pos = pos,
+            Exp::Annotation(e) => e.pos = pos,
+            Exp::Mapping(e) => e.pos = pos,
+            Exp::TypeExp(e) => e.pos = pos,
+            Exp::Id(e) => e.pos = pos,
+            Exp::Parens(e) => e.pos = pos,
+            Exp::ObjectAccess(e) => e.pos = pos,
+            Exp::ListAccess(e) => e.pos = pos,
+            Exp::AttrAccess(e) => e.pos = pos,
+            Exp::FuncCall(e) => e.pos = pos,
+            Exp::Lambda(e) => e.pos = pos,
+            Exp::IfElse(e) => e.pos = pos,
+            Exp::Names(e) => e.pos = pos,
+            Exp::MetaId(e) => e.pos = pos,
+            Exp::Print(e) => e.pos = pos,
+            Exp::Pass(e) => e.pos = pos,
+            Exp::AssignStat(e) => e.pos = pos,
+            Exp::AssignBlock(e) => e.pos = pos,
+            Exp::If(e) => e.pos = pos,
+            Exp::For(e) => e.pos = pos,
+            Exp::ForEach(e) => e.pos = pos,
+            Exp::While(e) => e.pos = pos,
+            Exp::FunctionDef(e) => e.pos = pos,
+            Exp::FuncTypeDef(e) => e.pos = pos,
+            Exp::MethodDef(e) => e.pos = pos,
+            Exp::AttrDef(e) => e.pos = pos,
+            Exp::ClassDef(e) => e.pos = pos,
+            Exp::Import(e) => e.pos = pos,
+            Exp::Raise(e) => e.pos = pos,
+            Exp::Try(e) => e.pos = pos,
+            Exp::Global(e) => e.pos = pos,
+            Exp::Break(e) => e.pos = pos,
+            Exp::Continue(e) => e.pos = pos,
+            Exp::Type(e) => e.pos = pos,
+            Exp::Assert(e) => e.pos = pos,
+            Exp::Return(e) => e.pos = pos,
+            Exp::Del(e) => e.pos = pos,
+            Exp::Cmd(e) => e.pos = pos,
+            Exp::MethodCall(e) => e.pos = pos,
+            Exp::Match(e) => e.pos = pos,
+            Exp::Extend(e) => e.pos = pos,
+            Exp::Exit(e) => e.pos = pos,
+            Exp::MacroDef(e) => e.pos = pos,
+            Exp::PatRep(_) | Exp::BlockRep(_) => {
+                // Macro-related nodes carry token positions internally.
+            }
+        }
+    }
+
+    /// Borrow the source span of this expression, if it has one.
+    pub fn pos(&self) -> Option<&Span> {
+        match self {
+            Exp::Null(e) => e.pos.as_ref(),
+            Exp::True(e) => e.pos.as_ref(),
+            Exp::False(e) => e.pos.as_ref(),
+            Exp::VarArg(e) => e.pos.as_ref(),
+            Exp::Numeral(e) => e.pos.as_ref(),
+            Exp::Concat(e) => e.pos.as_ref(),
+            Exp::String(e) => e.pos.as_ref(),
+            Exp::List(e) => e.pos.as_ref(),
+            Exp::Map(e) => e.pos.as_ref(),
+            Exp::Unop(e) => e.pos.as_ref(),
+            Exp::Binop(e) => e.pos.as_ref(),
+            Exp::Binding(e) => e.pos.as_ref(),
+            Exp::Annotation(e) => e.pos.as_ref(),
+            Exp::Mapping(e) => e.pos.as_ref(),
+            Exp::TypeExp(e) => e.pos.as_ref(),
+            Exp::Id(e) => e.pos.as_ref(),
+            Exp::Parens(e) => e.pos.as_ref(),
+            Exp::ObjectAccess(e) => e.pos.as_ref(),
+            Exp::ListAccess(e) => e.pos.as_ref(),
+            Exp::AttrAccess(e) => e.pos.as_ref(),
+            Exp::FuncCall(e) => e.pos.as_ref(),
+            Exp::Lambda(e) => e.pos.as_ref(),
+            Exp::IfElse(e) => e.pos.as_ref(),
+            Exp::Names(e) => e.pos.as_ref(),
+            Exp::MetaId(e) => e.pos.as_ref(),
+            Exp::Print(e) => e.pos.as_ref(),
+            Exp::Pass(e) => e.pos.as_ref(),
+            Exp::AssignStat(e) => e.pos.as_ref(),
+            Exp::AssignBlock(e) => e.pos.as_ref(),
+            Exp::If(e) => e.pos.as_ref(),
+            Exp::For(e) => e.pos.as_ref(),
+            Exp::ForEach(e) => e.pos.as_ref(),
+            Exp::While(e) => e.pos.as_ref(),
+            Exp::FunctionDef(e) => e.pos.as_ref(),
+            Exp::FuncTypeDef(e) => e.pos.as_ref(),
+            Exp::MethodDef(e) => e.pos.as_ref(),
+            Exp::AttrDef(e) => e.pos.as_ref(),
+            Exp::ClassDef(e) => e.pos.as_ref(),
+            Exp::Import(e) => e.pos.as_ref(),
+            Exp::Raise(e) => e.pos.as_ref(),
+            Exp::Try(e) => e.pos.as_ref(),
+            Exp::Global(e) => e.pos.as_ref(),
+            Exp::Break(e) => e.pos.as_ref(),
+            Exp::Continue(e) => e.pos.as_ref(),
+            Exp::Type(e) => e.pos.as_ref(),
+            Exp::Assert(e) => e.pos.as_ref(),
+            Exp::Return(e) => e.pos.as_ref(),
+            Exp::Del(e) => e.pos.as_ref(),
+            Exp::Cmd(e) => e.pos.as_ref(),
+            Exp::MethodCall(e) => e.pos.as_ref(),
+            Exp::Match(e) => e.pos.as_ref(),
+            Exp::Extend(e) => e.pos.as_ref(),
+            Exp::Exit(e) => e.pos.as_ref(),
+            Exp::MacroDef(e) => e.pos.as_ref(),
+            Exp::PatRep(_) | Exp::BlockRep(_) => None,
         }
     }
 }
@@ -706,10 +745,9 @@ pub struct CallMacro {
     pub token_trees: Vec<TokenTreeChild>,
 }
 
-/// Top-level AST union
+/// Top-level AST union.
 #[derive(Debug, Clone)]
 pub enum Ast {
-    Stat(Stat),
     Exp(Exp),
     TokenTree(TokenTree),
 }

@@ -78,12 +78,11 @@ pub enum TokenType {
     Identifier = 34,
     String = 35,
     Num = 36,
-    CallNativeExpr = 37, // #XD ... 二五仔係我
-    Brack = 38,          // |
-    Colon = 39,          // :
-    Mark = 40,           // ?
-    Excl = 41,           // !
-    DColon = 42,         // ::
+    Brack = 37,  // |
+    Colon = 38,  // :
+    Mark = 39,   // ?
+    Excl = 40,   // !
+    DColon = 41, // ::
 }
 
 impl fmt::Display for TokenType {

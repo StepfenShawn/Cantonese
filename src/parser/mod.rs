@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::ast::{Exp, Stat};
+use crate::ast::Exp;
 use crate::compile_time::CompileTimeRegistry;
 use crate::lexer::span::Span;
 use crate::lexer::token::{Pos, Token, TokenType};
@@ -347,16 +347,4 @@ where
     let end_pos = parser.last_pos();
     exp.set_pos(Some(start_pos.span_to(end_pos)));
     Ok(exp)
-}
-
-/// Attach source-position span to an AST statement.
-pub fn with_pos_stat<F>(parser: &mut Parser, mut f: F) -> Result<Stat, ParseError>
-where
-    F: FnMut(&mut Parser) -> Result<Stat, ParseError>,
-{
-    let start_pos = parser.cur_pos();
-    let mut stat = f(parser)?;
-    let end_pos = parser.last_pos();
-    stat.set_pos(Some(start_pos.span_to(end_pos)));
-    Ok(stat)
 }

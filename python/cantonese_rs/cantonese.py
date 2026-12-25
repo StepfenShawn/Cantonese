@@ -1,6 +1,6 @@
 """
-    Thin wrapper around cantonese_rs.
-    The Cantonese interpreter CLI and REPL.
+Thin wrapper around cantonese_rs.
+The Cantonese interpreter CLI and REPL.
 """
 
 import cmd
@@ -33,7 +33,7 @@ except ImportError as exc:
         "(or `pip install .`)."
     ) from exc
 
-_version_ = "Cantonese\033[5;33m 1.0.12\033[0m Copyright (C) 2020-2026\033[5;35m StepfenShawn\033[0m"
+_version_ = "Cantonese\033[5;33m 1.0.13\033[0m Copyright (C) 2020-2026\033[5;35m StepfenShawn\033[0m"
 logo = (
     "\033[0;34m"
     + r"""
@@ -48,10 +48,12 @@ logo = (
     + "Keep cantonese alive!\nSource: https://github.com/StepfenShawn/Cantonese\n鐘意嘅話star埋我啊! Thank you!"
 )
 
+
 class Options:
     dump_lex = False
     mkfile = False
     debug = False
+
 
 args = None
 

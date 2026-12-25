@@ -3,6 +3,7 @@ pub mod built_in;
 
 use std::collections::HashMap;
 
+use crate::compile_time::built_in::call_python::CallPythonFn;
 use crate::compile_time::built_in::stringify::StringfyFn;
 use crate::compile_time::built_in::use_macro::UseMacrosFn;
 use crate::parser::{ParseError, Parser};
@@ -14,9 +15,9 @@ use crate::ast::Exp;
 /// Implementors parse their own arguments from the token stream (after the
 /// opening paren has been consumed) and return an `Exp` that represents the
 /// result. For functions that only have side effects (like importing macros),
-/// return `Exp::StatExpansion(Box::new(Stat::Pass(...)))`.
+/// return a no-op expression such as `Exp::Pass(...)`.
 pub trait CompileTimeFn {
-    /// The function name as written in source (e.g., "用下").
+    /// The function name as written in source.
     fn name(&self) -> &str;
 
     /// Execute the compile-time function.
@@ -46,6 +47,7 @@ impl CompileTimeRegistry {
         let mut reg = Self::new();
         reg.register(Box::new(UseMacrosFn));
         reg.register(Box::new(StringfyFn));
+        reg.register(Box::new(CallPythonFn));
         reg
     }
 

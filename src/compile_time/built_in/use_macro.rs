@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // Built-in compile-time function: @用下
 // ---------------------------------------------------------------------------
-use crate::ast::{Exp, PassStat, Stat};
+use crate::ast::{Exp, PassStat};
 use crate::lexer::{LexError, Lexer};
 use crate::parser::{ColorChoice, Diagnostic, ParseError, StatParser};
 use crate::{compile_time::CompileTimeFn, lexer::token::TokenType, parser::Parser};
@@ -22,9 +22,7 @@ impl CompileTimeFn for UseMacrosFn {
 
         handle_use_macros(parser, &module_path)?;
 
-        Ok(Exp::StatExpansion(Box::new(Stat::Pass(PassStat {
-            pos: None,
-        }))))
+        Ok(Exp::Pass(PassStat { pos: None }))
     }
 }
 

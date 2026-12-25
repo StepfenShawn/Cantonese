@@ -199,12 +199,53 @@ impl<'a> Lexer<'a> {
                     return Ok(buf);
                 }
                 Some('\\') => {
-                    // 简易转义，和原版正则保持兼容
                     buf.push(self.next_char().unwrap());
                     if let Some(esc) = self.peek() {
                         buf.push(esc);
                         self.next_char();
                     }
+                }
+                Some(c) => {
+                    buf.push(c);
+                    self.next_char();
+                }
+            }
+        }
+    }
+
+    /// 扫描原始多行字符串 r#"..."# 回车统一转为 \n
+    fn scan_raw_string(&mut self) -> Result<String, LexError> {
+        let start_pos = self.cur_pos();
+        let has_hash_terminator = self.source[self.start_byte..].contains("\"#");
+        let mut buf = String::from("\"");
+        self.consume_many(3); // skip r # "
+
+        loop {
+            match self.peek() {
+                None => return Err(LexError::UnfinishedString(start_pos)),
+                Some('"') if has_hash_terminator && self.starts_with("\"#") => {
+                    self.consume_many(2);
+                    buf.push('"');
+                    return Ok(buf);
+                }
+                Some('"') if !has_hash_terminator => {
+                    self.next_char();
+                    buf.push('"');
+                    return Ok(buf);
+                }
+                Some('"') => {
+                    buf.push_str("\\\"");
+                    self.next_char();
+                }
+                Some('\r') => {
+                    self.next_char();
+                    if self.peek() != Some('\n') {
+                        buf.push_str("\n");
+                    }
+                }
+                Some('\n') => {
+                    buf.push_str("\n");
+                    self.next_char();
                 }
                 Some(c) => {
                     buf.push(c);
@@ -249,19 +290,6 @@ impl<'a> Lexer<'a> {
                 buf.push(c);
                 self.next_char();
             } else {
-                break;
-            }
-        }
-        buf
-    }
-
-    /// 扫描 #XD 二五仔係我 python内嵌代码
-    fn scan_python_inline(&mut self) -> String {
-        let mut buf = String::new();
-        while let Some(c) = self.peek() {
-            buf.push(c);
-            self.next_char();
-            if buf.ends_with("二五仔係我") {
                 break;
             }
         }
@@ -427,6 +455,10 @@ impl<'a> Lexer<'a> {
                 let s = self.scan_string(c)?;
                 self.mk_token(start_pos, TokenType::String, s)
             }
+            'r' if self.starts_with("r#\"") => {
+                let s = self.scan_raw_string()?;
+                self.mk_token(start_pos, TokenType::String, s)
+            }
             '0'..='9' => {
                 let num = self.scan_number();
                 self.mk_token(start_pos, TokenType::Num, num)
@@ -460,14 +492,6 @@ impl<'a> Lexer<'a> {
             ',' => {
                 self.next_char();
                 self.mk_token(start_pos, TokenType::SepComma, ",")
-            }
-            '#' => {
-                if self.starts_with("#XD") {
-                    let s = self.scan_python_inline();
-                    self.mk_token(start_pos, TokenType::CallNativeExpr, s)
-                } else {
-                    unreachable!("# 应该被注释分支提前跳过");
-                }
             }
             ch if Self::is_chinese(ch) || ch == '_' || ch.is_ascii_alphabetic() => {
                 let ident = self.scan_ident();

@@ -1,14 +1,14 @@
-//! Module loading for the Zig backend.
+//! Module loading for Cantonese backends.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{Exp, IdExp, ImportStat, NamesExp, Stat};
+use crate::ast::{Exp, IdExp, ImportStat, NamesExp};
 use crate::compiler::CodegenError;
 use crate::lexer::Lexer;
 use crate::parser::{Parser as CanParser, StatParser};
 
 /// Resolve and inline every import in `stats`.
-pub fn expand_imports(stats: Vec<Stat>, filename: &str) -> Result<Vec<Stat>, CodegenError> {
+pub fn expand_imports(stats: Vec<Exp>, filename: &str) -> Result<Vec<Exp>, CodegenError> {
     let path = Path::new(filename);
     let base = path
         .parent()
@@ -45,11 +45,11 @@ impl ModuleLoader {
         }
     }
 
-    fn expand(&mut self, stats: Vec<Stat>, base: &Path) -> Result<Vec<Stat>, CodegenError> {
+    fn expand(&mut self, stats: Vec<Exp>, base: &Path) -> Result<Vec<Exp>, CodegenError> {
         let mut expanded = Vec::new();
 
         for stat in stats {
-            let Stat::Import(ImportStat { names, .. }) = stat else {
+            let Exp::Import(ImportStat { names, .. }) = stat else {
                 expanded.push(stat);
                 continue;
             };
@@ -135,11 +135,11 @@ impl ModuleLoader {
 /// Top-level statements from imported modules.  `鏀跺伐` is dropped so that a
 /// library file which is also a valid standalone program can be imported
 /// without terminating the importing program.
-fn is_module_item(stat: &Stat) -> bool {
-    !matches!(stat, Stat::Exit(_))
+fn is_module_item(exp: &Exp) -> bool {
+    !matches!(exp, Exp::Exit(_))
 }
 
-fn parse_source(source: &str, path: &Path) -> Result<Vec<Stat>, CodegenError> {
+fn parse_source(source: &str, path: &Path) -> Result<Vec<Exp>, CodegenError> {
     let filename = path.to_string_lossy().to_string();
     let mut lexer = Lexer::new(filename.clone(), source);
     let tokens = lexer.tokenize_all()?;
