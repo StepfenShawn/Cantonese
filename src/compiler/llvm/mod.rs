@@ -1,4 +1,5 @@
 //! LLVM IR code generator for Cantonese.
+mod env;
 
 use std::collections::HashMap;
 
@@ -16,6 +17,7 @@ use crate::ast::{
     NumeralExp, ParensExp, PrintStat, StringExp, TrueExp, UnopExp,
 };
 use crate::compiler::CodegenError;
+use crate::compiler::llvm::env::{LlvmValue, add_string_global, create_llvm_env};
 use crate::compiler::modules::expand_imports;
 use crate::lexer::Lexer;
 use crate::parser::{Parser as CanParser, StatParser};
@@ -36,31 +38,15 @@ pub struct LlvmCodegen<'ctx> {
     id_map: HashMap<String, String>,
     next_id: usize,
     next_global: usize,
-    printf: FunctionValue<'ctx>,
-    exit_fn: FunctionValue<'ctx>,
-    empty_string: PointerValue<'ctx>,
-    true_string: PointerValue<'ctx>,
-    false_string: PointerValue<'ctx>,
+    llvm_env_map: HashMap<String, LlvmValue<'ctx>>,
 }
 
 impl<'ctx> LlvmCodegen<'ctx> {
     pub fn new(context: &'ctx Context, typed: TypedProgram) -> Self {
         let module = context.create_module("cantonese");
         let builder = context.create_builder();
-
-        let i32_type = context.i32_type();
-        let ptr_type = context.ptr_type(AddressSpace::default());
-
-        let printf_type = i32_type.fn_type(&[ptr_type.into()], true);
-        let printf = module.add_function("printf", printf_type, Some(Linkage::External));
-
-        let exit_type = context.void_type().fn_type(&[i32_type.into()], false);
-        let exit_fn = module.add_function("exit", exit_type, Some(Linkage::External));
-
-        let empty_string = add_string_global(context, &module, "", "str.empty");
-        let true_string = add_string_global(context, &module, "True", "str.true");
-        let false_string = add_string_global(context, &module, "False", "str.false");
-
+        let mut llvm_env_map = HashMap::new();
+        create_llvm_env(context, &module, &mut llvm_env_map);
         Self {
             context,
             module,
@@ -71,11 +57,7 @@ impl<'ctx> LlvmCodegen<'ctx> {
             id_map: HashMap::new(),
             next_id: 0,
             next_global: 0,
-            printf,
-            exit_fn,
-            empty_string,
-            true_string,
-            false_string,
+            llvm_env_map,
         }
     }
 
@@ -105,12 +87,26 @@ impl<'ctx> LlvmCodegen<'ctx> {
         }
     }
 
+    fn env_function(&self, name: &str) -> Result<FunctionValue<'ctx>, CodegenError> {
+        self.llvm_env_map
+            .get(name)
+            .and_then(LlvmValue::as_function)
+            .ok_or_else(|| CodegenError::Llvm(format!("missing LLVM function `{name}`")))
+    }
+
+    fn env_pointer(&self, name: &str) -> Result<PointerValue<'ctx>, CodegenError> {
+        self.llvm_env_map
+            .get(name)
+            .and_then(LlvmValue::as_pointer)
+            .ok_or_else(|| CodegenError::Llvm(format!("missing LLVM pointer `{name}`")))
+    }
+
     fn default_value(&self, ty: &Type) -> Result<BasicValueEnum<'ctx>, CodegenError> {
         match ty {
             Type::Int => Ok(self.context.i64_type().const_zero().into()),
             Type::Float => Ok(self.context.f64_type().const_zero().into()),
             Type::Bool => Ok(self.context.bool_type().const_zero().into()),
-            Type::String => Ok(self.empty_string.into()),
+            Type::String => Ok(self.env_pointer("empty_string")?.into()),
             other => Err(CodegenError::Unsupported(format!(
                 "cannot create a default value for type `{other:?}`"
             ))),
@@ -172,7 +168,7 @@ impl<'ctx> LlvmCodegen<'ctx> {
             Exp::Exit(_) => {
                 let zero = self.context.i32_type().const_zero();
                 self.builder
-                    .build_call(self.exit_fn, &[zero.into()], "")
+                    .build_call(self.env_function("exit")?, &[zero.into()], "")
                     .map_err(llvm_err)?;
                 self.builder.build_unreachable().map_err(llvm_err)?;
                 Ok(())
@@ -255,7 +251,12 @@ impl<'ctx> LlvmCodegen<'ctx> {
                     let condition = self.as_int_condition(value)?;
                     let selected = self
                         .builder
-                        .build_select(condition, self.true_string, self.false_string, "bool_str")
+                        .build_select(
+                            condition,
+                            self.env_pointer("true_string")?,
+                            self.env_pointer("false_string")?,
+                            "bool_str",
+                        )
                         .map_err(llvm_err)?;
                     let ptr = match selected {
                         BasicValueEnum::PointerValue(ptr) => ptr,
@@ -285,7 +286,7 @@ impl<'ctx> LlvmCodegen<'ctx> {
         let mut call_args: Vec<BasicMetadataValueEnum<'ctx>> = vec![fmt_ptr.into()];
         call_args.extend(values);
         self.builder
-            .build_call(self.printf, &call_args, "printf")
+            .build_call(self.env_function("printf")?, &call_args, "printf")
             .map_err(llvm_err)?;
         Ok(())
     }
@@ -683,19 +684,6 @@ impl<'ctx> LlvmCodegen<'ctx> {
             )),
         }
     }
-}
-
-fn add_string_global<'ctx>(
-    context: &'ctx Context,
-    module: &Module<'ctx>,
-    value: &str,
-    name: &str,
-) -> PointerValue<'ctx> {
-    let bytes = value.as_bytes();
-    let array_type = context.i8_type().array_type((bytes.len() + 1) as u32);
-    let global = module.add_global(array_type, None, name);
-    global.set_initializer(&context.const_string(bytes, true));
-    global.as_pointer_value()
 }
 
 fn ident_name(exp: &Exp) -> Option<String> {

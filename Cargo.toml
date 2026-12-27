@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["python"]
 python = ["pyo3/extension-module"]
-llvm = ["dep:inkwell", "inkwell/llvm20-1"]
+llvm = ["dep:inkwell", "inkwell/llvm16-0"]
 full = ["python", "llvm"]
 
 [dependencies]

@@ -1,4 +1,4 @@
-//! Cantonese language parser library (Rust port).
+//! Cantonese language parser library.
 
 pub mod ast;
 pub mod compile_time;
