@@ -43,3 +43,6 @@ def cantonese_kivy_init() -> None:
     @define_func("睇實佢")
     def button_bind(btn, func) -> None:
         btn.bind(on_press=func)
+
+
+__all__ = ["cantonese_kivy_init"]

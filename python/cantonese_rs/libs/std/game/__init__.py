@@ -192,7 +192,7 @@ def cantonese_pygame_init() -> None:
             x=None,
             y=None,
             size=58,
-            **kwargs
+            **kwargs,
         ):
             font = pygame.font.Font("freesansbold.ttf", size)
             self.surface = text_objects(text, font, color)[0]
@@ -228,3 +228,6 @@ def cantonese_pygame_init() -> None:
     cantonese_func_def("check下點擊", pygame.mouse.get_pressed)
     cantonese_func_def("刷新", pygame.display.flip)
     cantonese_func_def("Say拜拜", pygame.quit)
+
+
+__all__ = ["cantonese_pygame_init"]

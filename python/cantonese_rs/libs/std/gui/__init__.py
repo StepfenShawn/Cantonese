@@ -9,3 +9,6 @@ def cantonese_turtle_init() -> None:
     cantonese_func_def("畫個圈", turtle.circle)
     cantonese_func_def("寫隻字", turtle.write)
     cantonese_func_def("聽我支笛", turtle.exitonclick)
+
+
+__all__ = ["cantonese_turtle_init"]

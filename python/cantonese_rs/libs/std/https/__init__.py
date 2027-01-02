@@ -51,3 +51,6 @@ def cantonese_socket_init() -> None:
     @define_func("收線")
     def s_close(s) -> None:
         s.close()
+
+
+__all__ = ["cantonese_urllib_init", "cantonese_requests_init", "cantonese_socket_init"]

@@ -9,12 +9,12 @@
 
 想快速入門，請睇[5分鐘學識粵語編程](doc/cantonese.md).  
 
-#### 個 Compiler 大部份係喺我高中时期開發嘅，so the code like a shit(宜家都一樣)，歡迎各個粵語或編程愛好者一齊討論同貢獻  
+#### 個 Compiler 大部份係喺我高中时期開發嘅，歡迎各個粵語或編程愛好者一齊討論同貢獻  
 
 # 點樣安裝?
 
 ```
-pip install Cantonese
+pip install cantonese
 ```
 
 # 目錄
@@ -46,8 +46,8 @@ pip install Cantonese
 &emsp;&emsp;<a href="#24">寫個網頁嚟睇下？</a>  
 &emsp;&emsp;<a href="#25">用粵語開發一隻 App</a>  
 &emsp;&emsp;<a href="#26">數據庫編程都得???(開發緊)</a>  
-<a href="#25">點樣運行?</a>  
-<a href="#26">TODOs</a>  
+<a href="#27">點樣運行?</a>  
+<a href="#28">TODOs</a>  
 
 # <a name="0">引言</a>
 
@@ -663,7 +663,7 @@ cantonese examples/web/web_hello.cantonese -to_web -compile
 
 Vscode插件：<https://github.com/Cantonese-community/vscode-cantonese>  
 
-# <a name="27">TODOs</a>
+# <a name="28">TODOs</a>
 
 歡迎各個粵語同埋編程愛好者一齊討論同貢獻！為粵語文化遺產嘅保護貢獻出自己嘅一份力量!  
 send PR 前請睇 [貢獻指南](./CONTRIBUTING.md)

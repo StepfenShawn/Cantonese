@@ -1,34 +1,33 @@
 """Cantonese runtime library registry and bootstrap."""
 
-import importlib
 from collections import namedtuple
 from typing import Tuple
 
-from .lib_globals import cantonese_func_def, define_func, lib_env
+from .lib_globals import lib_env
 
 # Optional standard-library wrappers; failures to import are tolerated.
 try:
-    from .std.app.impl import cantonese_kivy_init
+    from .std.app import cantonese_kivy_init
 except Exception:
     cantonese_kivy_init = None
 
 try:
-    from .std.csv.impl import cantonese_csv_init
+    from .std.csv import cantonese_csv_init
 except Exception:
     cantonese_csv_init = None
 
 try:
-    from .std.game.impl import cantonese_pygame_init
+    from .std.game import cantonese_pygame_init
 except Exception:
     cantonese_pygame_init = None
 
 try:
-    from .std.gui.impl import cantonese_turtle_init
+    from .std.gui import cantonese_turtle_init
 except Exception:
     cantonese_turtle_init = None
 
 try:
-    from .std.https.impl import (
+    from .std.https import (
         cantonese_requests_init,
         cantonese_socket_init,
         cantonese_urllib_init,
@@ -39,12 +38,12 @@ except Exception:
     cantonese_urllib_init = None
 
 try:
-    from .std.json.impl import cantonese_json_init
+    from .std.json import cantonese_json_init
 except Exception:
     cantonese_json_init = None
 
 try:
-    from .std.impl import (
+    from .std import (
         cantonese_datetime_init,
         cantonese_math_init,
         cantonese_numpy_init,
@@ -109,9 +108,8 @@ def __cantonese_import__(alias: str):
     Cantonese wrapper initialization before importing the underlying Python
     module.
     """
-    import importlib.machinery
+    _import_name, _ = fix_lib_name(alias)
 
-    import_name, _ = fix_lib_name(alias)
 
 lib_env["__cantonese_import__"] = __cantonese_import__
 
